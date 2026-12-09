@@ -32,6 +32,8 @@ PigHoush Proxy\
   profiles\subscription.yaml   订阅原文缓存（下次更新直接覆盖这个）
   runtime\config.yaml    每次启动/重载生成的最终内核配置（别手改，会被覆盖）
   runtime\system_proxy_backup.json  系统代理快照（还原用）
+  runtime\python\      自带 CPython 3.13.11 + PySide6-Essentials + PyYAML（不再引用别的工具的解释器）
+  runtime\selftest.txt 最近一次 --selftest 的结果
   logs\core-YYYYMMDD.log 内核日志
   app\                   cfg.py / core.py / winproxy.py / ui.py / main.pyw
   start.bat              双击即起（未提权会自动请求管理员）
@@ -44,6 +46,8 @@ PigHoush Proxy\
 3. 系统代理**默认不动**。要接管就点「设为系统代理」，会先把原值快照下来；退出或点「还原」再写回去。
 4. **TUN 是白名单生效的前提**，`config.json` 里 `tun: true`。关掉 TUN 就退化成「只有指到 7899 的程序走代理」，白名单规则不会命中。
 5. 启动前会清掉占着端口的僵尸内核（上一轮没退干净时不会再把端口卡死）。
+6. **解释器自带**：`runtime\python\pythonw.exe` 是本工程自己的 Python，`config.json` 的 `python` 默认指它；
+   要换就改这一个字段。不再引用 `PigHoush Cut` 或 `PigHoush Chat Studio` 的 python。
 
 ## 策略说明
 
@@ -56,10 +60,29 @@ PigHoush Proxy\
 ## 用法
 
 1. 双击 `start.bat`（会弹 UAC，同意）
-2. 「刷新进程」→ 勾上要放行的（默认已带 `Doubao.exe`、`quark.exe`）
-3. 点「启动内核」→ 状态变绿，网卡 `PigHoushTun` 出现
-4. 需要整机接管系统代理时点「设为系统代理」；不想要了点「还原系统代理」
-5. 改完白名单点「重载规则」（走重启内核语义，0.2–0.3 s，不断现有连接靠进程替换完成）
+2. **订阅页**：粘机场的 Clash/mihomo 链接 →「导入并启用」；要换订阅就再贴一次
+3. **节点页**：选策略组 →「测速整组」→ 双击延迟最低的那个切过去
+4. 「刷新进程」→ 勾上要放行的（默认已带 `Doubao.exe`、`quark.exe`）
+5. 点「启动内核」→ 状态变绿，网卡 `PigHoushTun` 出现
+6. 需要整机接管系统代理时点「设为系统代理」；不想要了点「还原系统代理」
+7. 改完白名单点「重载规则」（走重启内核语义，0.2–0.3 s）
+
+## 订阅
+
+只认 Clash / mihomo 格式（yaml 里有 `proxies`）。机场那种 base64 节点列表会直接报错，让你回后台改选格式——不做猜测式转换，也不会把错的配置写进内核。
+
+- 下载用 `clash-verge/v2.0.0` 的 UA，多数机场靠 UA 决定返回内容。
+- 下载走系统代理，所以 FlClash 开着系统代理时墙外地址也能拉。
+- 每次导入/更新都会把旧文件存成 `profiles\subscription.yaml.bak-时间戳`。
+- 界面上地址是打码的（token 不外露）；要完整地址用「复制当前地址」按钮。
+- 换完订阅要回「概览」点「重载规则」。
+
+## 节点
+
+- 组和成员全部来自内核 `/proxies`，切换走 `PUT /proxies/{group}`。
+- 「测速整组」并发 8、单节点 5 s 超时，颜色分级 `≤100 绿 / <300 黄 / <800 橙 / 其余红 / 超时灰`。
+- 「隐藏信息节点」默认开：滤掉 `DIRECT`/`REJECT` 这类内置出口，以及机场用节点名写公告的「剩余流量 / 官网 / 到期 / 套餐」。
+- 内核没启动时只能看节点清单（从订阅文件读），测速和切换会提示先启内核。
 
 ## 已知限制
 

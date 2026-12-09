@@ -111,7 +111,7 @@ class Api:
         self.secret = secret or ""
         self.timeout = timeout
 
-    def call(self, path: str, method: str = "GET", payload=None):
+    def call(self, path: str, method: str = "GET", payload=None, timeout: float = None):
         url = self.base + path
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
         req = urllib.request.Request(url, data=data, method=method)
@@ -120,7 +120,7 @@ class Api:
         if self.secret:
             req.add_header("Authorization", f"Bearer {self.secret}")
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+            with urllib.request.urlopen(req, timeout=timeout or self.timeout) as resp:
                 body = resp.read().decode("utf-8", "ignore")
                 return json.loads(body) if body.strip() else {}
         except urllib.error.HTTPError as e:

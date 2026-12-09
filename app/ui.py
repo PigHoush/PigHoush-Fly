@@ -4,15 +4,18 @@ import pathlib
 import subprocess
 import sys
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout, QLabel, QLineEdit,
-    QMainWindow, QMenu, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
-    QSpinBox, QSystemTrayIcon, QVBoxLayout, QWidget,
+    QAbstractItemView, QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout,
+    QHeaderView, QLabel, QLineEdit, QListWidget, QMainWindow, QMenu, QMessageBox,
+    QPlainTextEdit, QPushButton, QScrollArea, QSpinBox, QSplitter,
+    QSystemTrayIcon, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 import cfg as C
+import nodes
+import subs
 import winproxy
 from core import Api, ApiError, Core
 
@@ -80,6 +83,29 @@ class Card(QFrame):
         return lab
 
 
+class _DelaySignals(QObject):
+    one = Signal(str, object)   # (节点名, 毫秒数或 None)
+    done = Signal()
+
+
+class _DelayTask(QRunnable):
+    """单节点测速，跑在线程池里，避免界面卡住。"""
+
+    def __init__(self, api, name: str, sig: _DelaySignals):
+        super().__init__()
+        self.api = api
+        self.name = name
+        self.sig = sig
+
+    def run(self):
+        try:
+            ms = nodes.delay(self.api, self.name)
+        except Exception:
+            ms = None
+        self.sig.one.emit(self.name, ms)
+        self.sig.done.emit()
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -91,6 +117,11 @@ class MainWindow(QMainWindow):
         self._rows = {}
         self._tray = None
         self._quit_hinted = False
+        self._groups = []
+        self._node_rows = {}
+        self._pending_delays = 0
+        self._pool = QThreadPool(self)
+        self._pool.setMaxThreadCount(8)
 
         self.setWindowTitle("PigHoush Proxy")
         self.setWindowIcon(QIcon(icon_pixmap(64)))
@@ -108,8 +139,9 @@ class MainWindow(QMainWindow):
 
     # ---------------- UI ----------------
     def _build(self):
-        central = QWidget()
-        outer = QVBoxLayout(central)
+        self.tabs = QTabWidget()
+        page_overview = QWidget()
+        outer = QVBoxLayout(page_overview)
         outer.setContentsMargins(18, 16, 18, 16)
         outer.setSpacing(12)
 
@@ -251,9 +283,422 @@ class MainWindow(QMainWindow):
         self.logbox.setFixedHeight(110)
         outer.addWidget(self.logbox)
 
-        self.setCentralWidget(central)
+        self.tabs.addTab(page_overview, "概览")
+        self.tabs.addTab(self._build_subs_page(), "订阅")
+        self.tabs.addTab(self._build_nodes_page(), "节点")
+        self.setCentralWidget(self.tabs)
+        self._sync_sub_label()
         self._build_tray()
         self._sync_labels()
+
+    # ---------------- 订阅页 ----------------
+    def _build_subs_page(self):
+        page = QWidget()
+        outer = QVBoxLayout(page)
+        outer.setContentsMargins(18, 16, 18, 16)
+        outer.setSpacing(12)
+
+        card = Card()
+        card.section("订阅地址 · 粘机场给的 Clash / mihomo 链接")
+        row = QHBoxLayout()
+        self.ed_url = QLineEdit()
+        self.ed_url.setPlaceholderText("https://…/subscribe?token=…  （要 Clash / mihomo 格式，不是 base64 节点列表）")
+        row.addWidget(self.ed_url, 1)
+        btn_paste = QPushButton("从剪贴板粘贴")
+        btn_paste.clicked.connect(self._paste_clipboard)
+        row.addWidget(btn_paste)
+        btn_import = QPushButton("导入并启用")
+        btn_import.setObjectName("primary")
+        btn_import.clicked.connect(self._import_subscription)
+        row.addWidget(btn_import)
+        card.layout_.addLayout(row)
+
+        row2 = QHBoxLayout()
+        btn_copy = QPushButton("复制当前地址")
+        btn_copy.clicked.connect(self._copy_url)
+        row2.addWidget(btn_copy)
+        btn_update = QPushButton("更新订阅")
+        btn_update.clicked.connect(self._update_subscription)
+        row2.addWidget(btn_update)
+        btn_file = QPushButton("从本地文件导入")
+        btn_file.clicked.connect(self._import_file)
+        row2.addWidget(btn_file)
+        row2.addStretch(1)
+        card.layout_.addLayout(row2)
+
+        self.lab_sub = QLabel("")
+        self.lab_sub.setObjectName("sub")
+        self.lab_sub.setWordWrap(True)
+        self.lab_sub.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        card.layout_.addWidget(self.lab_sub)
+        outer.addWidget(card)
+
+        tip = QLabel(
+            "导入后订阅会落盘到 profiles\\subscription.yaml（旧文件自动存 .bak-时间戳）。\n"
+            "要让内核用上新订阅，回「概览」点「重载规则」。"
+        )
+        tip.setObjectName("sub")
+        tip.setWordWrap(True)
+        outer.addWidget(tip)
+        outer.addStretch(1)
+        return page
+
+    @staticmethod
+    def _mask_url(url: str) -> str:
+        """显示用：把 token 部分打码，避免截图泄露。"""
+        u = url or ""
+        if len(u) <= 42:
+            return u
+        return u[:34] + "…" + u[-6:]
+
+    def _sync_sub_label(self):
+        m = subs.meta(self.root, self.cfg)
+        if not m.get("exists"):
+            self.lab_sub.setText("还没有订阅。粘贴地址后点「导入并启用」。")
+            return
+        t = m.get("mtime")
+        import time as _t
+        when = _t.strftime("%Y-%m-%d %H:%M", _t.localtime(t)) if t else "—"
+        txt = (
+            f"当前订阅：{m.get('label') or '（未命名）'}\n"
+            f"地址：{self._mask_url(m.get('url') or '（本地文件导入，无地址）')}\n"
+        )
+        if m.get("error"):
+            txt += f"状态：读取失败 —— {m['error']}"
+        else:
+            txt += (
+                f"节点 {m.get('proxies', 0)} 个 · 策略组 {m.get('groups', 0)} 个 · 规则 {m.get('rules', 0)} 条\n"
+                f"上次更新：{when}"
+            )
+        self.lab_sub.setText(txt)
+        if m.get("url"):
+            self.ed_url.setText(m["url"])
+
+    def _paste_clipboard(self):
+        text = QApplication.clipboard().text().strip()
+        if not text:
+            self.log("剪贴板是空的")
+            return
+        self.ed_url.setText(text)
+        self.log(f"已从剪贴板取到 {len(text)} 字符，点「导入并启用」生效")
+
+    def _copy_url(self):
+        url = str(self.cfg.get("subscription_url") or "")
+        if not url:
+            self.log("当前没有订阅地址可复制")
+            return
+        QApplication.clipboard().setText(url)
+        self.log("订阅地址已复制到剪贴板")
+
+    def _import_subscription(self):
+        url = self.ed_url.text().strip()
+        if not subs.looks_like_url(url):
+            QMessageBox.warning(self, "地址不对", "订阅地址要以 http:// 或 https:// 开头。")
+            return
+        self.log("开始下载订阅…")
+        try:
+            text = subs.download(url)
+        except subs.SubsError as e:
+            self.log(f"[ERR] {e}")
+            QMessageBox.critical(self, "下载失败", str(e))
+            return
+        try:
+            stats = subs.save(self.root, self.cfg, text, url=url)
+        except subs.SubsError as e:
+            self.log(f"[ERR] {e}")
+            QMessageBox.critical(self, "订阅格式不对", str(e))
+            return
+        self.cfg["subscription_label"] = self.cfg.get("subscription_label") or ""
+        C.save(self.cfg)
+        self.log(
+            f"订阅已导入：节点 {stats['proxies']} 个 / 组 {stats['groups']} 个 / 规则 {stats['rules']} 条"
+        )
+        self._sync_sub_label()
+        self._load_nodes()
+        if self.core.is_running():
+            self.log("新订阅已落盘；点「重载规则」让内核生效")
+
+    def _update_subscription(self):
+        url = str(self.cfg.get("subscription_url") or "") or self.ed_url.text().strip()
+        if not subs.looks_like_url(url):
+            QMessageBox.warning(self, "没有地址", "先导入一次订阅，或把地址填进输入框。")
+            return
+        self.ed_url.setText(url)
+        self._import_subscription()
+
+    def _import_file(self):
+        from PySide6.QtWidgets import QFileDialog
+        path, _ = QFileDialog.getOpenFileName(
+            self, "选择 Clash / mihomo 配置", str(self.root / "profiles"),
+            "YAML 配置 (*.yaml *.yml);;所有文件 (*)",
+        )
+        if not path:
+            return
+        try:
+            text = pathlib.Path(path).read_text(encoding="utf-8", errors="ignore")
+            stats = subs.save(self.root, self.cfg, text, url="")
+        except Exception as e:
+            self.log(f"[ERR] 导入失败: {e}")
+            QMessageBox.critical(self, "导入失败", str(e))
+            return
+        C.save(self.cfg)
+        self.log(f"已从文件导入：节点 {stats['proxies']} 个 / 组 {stats['groups']} 个")
+        self._sync_sub_label()
+        self._load_nodes()
+
+    # ---------------- 节点页 ----------------
+    def _build_nodes_page(self):
+        page = QWidget()
+        outer = QVBoxLayout(page)
+        outer.setContentsMargins(14, 12, 14, 12)
+        outer.setSpacing(8)
+
+        bar = QHBoxLayout()
+        self.node_search = QLineEdit()
+        self.node_search.setPlaceholderText("搜索节点…")
+        self.node_search.textChanged.connect(self._filter_nodes)
+        bar.addWidget(self.node_search, 1)
+
+        self.node_sort = QComboBox()
+        self.node_sort.addItem("默认顺序", "default")
+        self.node_sort.addItem("按延迟", "delay")
+        self.node_sort.addItem("按名称", "name")
+        self.node_sort.currentIndexChanged.connect(self._refill_nodes)
+        bar.addWidget(self.node_sort)
+
+        self.cb_hide_info = QCheckBox("隐藏信息节点")
+        self.cb_hide_info.setChecked(True)
+        self.cb_hide_info.setToolTip("机场常拿节点名当公告板（剩余流量 / 官网 / 到期），这些测速必然超时")
+        self.cb_hide_info.stateChanged.connect(self._load_nodes)
+        bar.addWidget(self.cb_hide_info)
+
+        self.btn_test = QPushButton("测速整组")
+        self.btn_test.clicked.connect(self._test_group)
+        bar.addWidget(self.btn_test)
+
+        btn_reload_nodes = QPushButton("刷新节点")
+        btn_reload_nodes.clicked.connect(self._load_nodes)
+        bar.addWidget(btn_reload_nodes)
+        outer.addLayout(bar)
+
+        split = QSplitter(Qt.Horizontal)
+        self.lst_groups = QListWidget()
+        self.lst_groups.setFixedWidth(190)
+        self.lst_groups.currentRowChanged.connect(self._on_group_changed)
+        split.addWidget(self.lst_groups)
+
+        self.tbl_nodes = QTableWidget(0, 4)
+        self.tbl_nodes.setHorizontalHeaderLabels(["节点", "类型", "延迟", "状态"])
+        self.tbl_nodes.verticalHeader().setVisible(False)
+        self.tbl_nodes.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.tbl_nodes.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.tbl_nodes.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.tbl_nodes.setShowGrid(False)
+        hh = self.tbl_nodes.horizontalHeader()
+        hh.setSectionResizeMode(0, QHeaderView.Stretch)
+        for i in (1, 2, 3):
+            hh.setSectionResizeMode(i, QHeaderView.ResizeToContents)
+        self.tbl_nodes.doubleClicked.connect(lambda *_: self._switch_node())
+        split.addWidget(self.tbl_nodes)
+        split.setStretchFactor(0, 0)
+        split.setStretchFactor(1, 1)
+        outer.addWidget(split, 1)
+
+        self.lab_nodes = QLabel("")
+        self.lab_nodes.setObjectName("sub")
+        outer.addWidget(self.lab_nodes)
+
+        self._load_nodes()
+        return page
+
+    @property
+    def _api(self) -> Api:
+        return Api(self.cfg["controller_port"], self.cfg.get("secret", ""))
+
+    def _load_nodes(self):
+        if not getattr(self, "tbl_nodes", None):
+            return
+        keep = self.lst_groups.currentItem().text() if self.lst_groups.currentItem() else ""
+        self._groups = []
+        if self.core.is_running():
+            try:
+                self._groups = nodes.groups(self._api, hide_info=bool(self.cb_hide_info.isChecked()))
+            except (ApiError, Exception) as e:
+                self.log(f"[ERR] 读节点失败（内核在跑吗？）：{e}")
+        if not self._groups:
+            self._groups = nodes.local_groups(self.cfg, self.root, hide_info=bool(self.cb_hide_info.isChecked()))
+            if self._groups:
+                self.lab_nodes.setText("内核未运行：显示的是订阅里的节点清单，测速与切换需要先启动内核。")
+            else:
+                self.lab_nodes.setText("没有节点。先到「订阅」页导入订阅。")
+        else:
+            self.lab_nodes.setText("双击节点即可切换为当前节点；延迟越低越绿。")
+
+        self.lst_groups.blockSignals(True)
+        self.lst_groups.clear()
+        for g in self._groups:
+            self.lst_groups.addItem(f"{g['name']}  ({g['count']})")
+        self.lst_groups.blockSignals(False)
+
+        idx = 0
+        for i, g in enumerate(self._groups):
+            if keep and keep.split("  (")[0] == g["name"]:
+                idx = i
+                break
+        if self._groups:
+            self.lst_groups.setCurrentRow(idx)
+            self._on_group_changed(idx)
+        else:
+            self.tbl_nodes.setRowCount(0)
+
+    def _on_group_changed(self, row: int):
+        if row < 0 or row >= len(self._groups):
+            return
+        self._fill_nodes(self._groups[row])
+
+    def _selected_group(self):
+        row = self.lst_groups.currentRow()
+        if 0 <= row < len(self._groups):
+            return self._groups[row]
+        return None
+
+    def _refill_nodes(self, *_):
+        g = self._selected_group()
+        if g:
+            self._fill_nodes(g)
+
+    def _fill_nodes(self, group: dict):
+        members = list(group.get("all") or [])
+        mode = self.node_sort.currentData() if hasattr(self, "node_sort") else "default"
+        if mode == "name":
+            members.sort(key=str.lower)
+        self._node_rows = {}
+        self.tbl_nodes.setRowCount(0)
+        now = str(group.get("now") or "")
+
+        for name in members:
+            row = self.tbl_nodes.rowCount()
+            self.tbl_nodes.insertRow(row)
+            item = QTableWidgetItem(name)
+            item.setData(Qt.UserRole, name)
+            self.tbl_nodes.setItem(row, 0, item)
+            self.tbl_nodes.setItem(row, 1, QTableWidgetItem("-"))
+            d = QTableWidgetItem("—")
+            d.setForeground(QColor("#6b7688"))
+            self.tbl_nodes.setItem(row, 2, d)
+            cur = "当前" if name == now else ""
+            ci = QTableWidgetItem(cur)
+            if cur:
+                ci.setForeground(QColor("#3ba55d"))
+            self.tbl_nodes.setItem(row, 3, ci)
+            self._node_rows[name] = row
+        self._filter_nodes(self.node_search.text() if hasattr(self, "node_search") else "")
+        if not self._groups or group.get("type") == "local":
+            pass
+        # 离线兜底时把已知延迟（history）填一遍
+        if self.core.is_running():
+            try:
+                data = self._api.call("/proxies").get("proxies") or {}
+                for name, row in self._node_rows.items():
+                    info = data.get(name) or {}
+                    typ = str(info.get("type") or "-")
+                    self.tbl_nodes.item(row, 1).setText(typ)
+                    hist = info.get("history") or []
+                    if hist:
+                        last = hist[-1]
+                        ms = last.get("delay")
+                        if ms:
+                            self._set_delay_row(row, name, int(ms))
+            except Exception:
+                pass
+
+    def _filter_nodes(self, text: str):
+        q = (text or "").strip().lower()
+        for name, row in getattr(self, "_node_rows", {}).items():
+            self.tbl_nodes.setRowHidden(row, bool(q) and q not in name.lower())
+
+    def _switch_node(self):
+        row = self.tbl_nodes.currentRow()
+        if row < 0:
+            return
+        name = self.tbl_nodes.item(row, 0).text()
+        group = self._selected_group()
+        if not group:
+            return
+        if not self.core.is_running():
+            QMessageBox.warning(self, "内核没运行", "切换节点需要先启动内核。")
+            return
+        try:
+            nodes.select(self._api, group["name"], name)
+        except Exception as e:
+            self.log(f"[ERR] 切换失败：{e}")
+            return
+        self.log(f"{group['name']} → {name}")
+        self._load_nodes()
+
+    def _test_group(self):
+        if not self.core.is_running():
+            QMessageBox.warning(self, "内核没运行", "测速需要先启动内核。")
+            return
+        group = self._selected_group()
+        if not group:
+            return
+        names = [self.tbl_nodes.item(r, 0).text() for r in range(self.tbl_nodes.rowCount())]
+        if not names:
+            return
+        self.btn_test.setEnabled(False)
+        self.btn_test.setText(f"测速中… 0/{len(names)}")
+        self._pending_delays = len(names)
+        self._speed_sig = _DelaySignals(self)
+        self._speed_sig.one.connect(self._on_delay)
+        self._speed_sig.done.connect(self._on_delay_done)
+        for name in names:
+            self._pool.start(_DelayTask(self._api, name, self._speed_sig))
+        self.log(f"开始测速：{len(names)} 个节点")
+
+    def _set_delay_row(self, row: int, name: str, ms):
+        d = self.tbl_nodes.item(row, 2)
+        if not d:
+            return
+        d.setText(nodes.delay_text(ms))
+        d.setForeground(QColor(nodes.delay_color(ms)))
+
+    def _on_delay(self, name: str, ms):
+        row = getattr(self, "_node_rows", {}).get(name)
+        if row is not None:
+            self._set_delay_row(row, name, ms)
+
+    def _on_delay_done(self):
+        self._pending_delays = max(0, self._pending_delays - 1)
+        total = self.tbl_nodes.rowCount()
+        self.btn_test.setText(f"测速中… {total - self._pending_delays}/{total}")
+        if self._pending_delays == 0:
+            self.btn_test.setEnabled(True)
+            self.btn_test.setText("测速整组")
+            mode = self.node_sort.currentData() if hasattr(self, "node_sort") else "default"
+            if mode == "delay":
+                self._sort_by_delay()
+            self.log("测速完成")
+
+    def _sort_by_delay(self):
+        """按当前表格里已测到的延迟重排（没测到的排最后）。"""
+        g = self._selected_group()
+        if not g:
+            return
+
+        def key(name: str):
+            row = self._node_rows.get(name)
+            if row is None:
+                return 10 ** 6
+            t = self.tbl_nodes.item(row, 2).text()
+            num = t.replace(" ms", "").replace("—", "").strip()
+            try:
+                return int(num)
+            except Exception:
+                return 10 ** 6
+
+        members = sorted(list(g.get("all") or []), key=key)
+        self._fill_nodes({**g, "all": members})
 
     def _metric(self, row, title, value):
         box = QVBoxLayout()

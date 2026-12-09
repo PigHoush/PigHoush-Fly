@@ -3,6 +3,8 @@ import json
 import os
 import pathlib
 
+VERSION = "0.3.0"  # 与 更新日志.md 顶部一致
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CONFIG_PATH = ROOT / "config.json"
 
@@ -20,7 +22,7 @@ DEFAULTS = {
     "controller_port": 9099,
     "secret": "",
     "core_path": "core\\mihomo.exe",
-    "python": "",
+    "python": "runtime\\python\\pythonw.exe",
     "subscription_url": "",
     "subscription_label": "",
     "subscription_file": "profiles\\subscription.yaml",
