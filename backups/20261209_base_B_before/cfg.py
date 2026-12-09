@@ -1,0 +1,63 @@
+"""配置读写。端口等只落 config.json，支持环境变量覆盖。"""
+import json
+import os
+import pathlib
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+CONFIG_PATH = ROOT / "config.json"
+
+# 环境变量覆盖：只覆盖这几个运行期参数，写文件时不落回
+ENV_MAP = (
+    ("PIGPROXY_PORT", "port", int),
+    ("PIGPROXY_CONTROLLER_PORT", "controller_port", int),
+    ("PIGPROXY_POLICY", "policy", str),
+    ("PIGPROXY_CORE", "core_path", str),
+)
+
+DEFAULTS = {
+    "version": 1,
+    "port": 7899,
+    "controller_port": 9099,
+    "secret": "",
+    "core_path": "core\\mihomo.exe",
+    "python": "",
+    "subscription_url": "",
+    "subscription_label": "",
+    "subscription_file": "profiles\\subscription.yaml",
+    "policy": "whitelist",
+    "proxy_group": "节点选择",
+    "whitelist": ["quark.exe", "Doubao.exe"],
+    "keep_reject_rules": True,
+    "default_action": "DIRECT",
+    "autostart": False,
+    "system_proxy_on_exit": "restore",
+}
+
+
+def load() -> dict:
+    data = dict(DEFAULTS)
+    if CONFIG_PATH.exists():
+        try:
+            data.update(json.loads(CONFIG_PATH.read_text(encoding="utf-8")))
+        except Exception:
+            pass
+    for env_key, field, caster in ENV_MAP:
+        raw = os.environ.get(env_key)
+        if raw:
+            try:
+                data[field] = caster(raw)
+            except Exception:
+                pass
+    data["_root"] = str(ROOT)
+    return data
+
+
+def save(data: dict) -> None:
+    clean = {k: v for k, v in data.items() if not k.startswith("_")}
+    CONFIG_PATH.write_text(
+        json.dumps(clean, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+
+
+def path_of(data: dict, rel_key: str) -> pathlib.Path:
+    return ROOT / str(data.get(rel_key, "")).replace("/", os.sep)

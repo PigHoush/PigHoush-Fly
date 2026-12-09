@@ -1,0 +1,9 @@
+# 二进制与密钥一律不进仓库：内核/wintun 可随时重下，订阅含节点凭据，config.json 含控制密钥
+core/*.exe
+core/*.dll
+runtime/
+logs/
+profiles/
+config.json
+__pycache__/
+*.pyc
