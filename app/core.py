@@ -294,6 +294,28 @@ class Core:
         except Exception:
             return []
 
+    # ---------- 运行态控制（对齐 FlClash 的基础项） ----------
+    MODES = ("rule", "global", "direct")
+
+    def get_mode(self) -> str:
+        """当前出站模式：rule / global / direct。取不到返回空串。"""
+        try:
+            return str(self.api.call("/configs").get("mode", "") or "")
+        except Exception:
+            return ""
+
+    def set_mode(self, mode: str) -> str:
+        """只改 mode 字段（PATCH /configs），不触发整份配置重载。"""
+        mode = mode if mode in self.MODES else "rule"
+        self.api.call("/configs", "PATCH", {"mode": mode})
+        return mode
+
+    def close_connection(self, conn_id: str) -> None:
+        self.api.call(f"/connections/{conn_id}", "DELETE")
+
+    def close_all_connections(self) -> None:
+        self.api.call("/connections", "DELETE")
+
     def reload(self) -> None:
         """换配置并生效。
 

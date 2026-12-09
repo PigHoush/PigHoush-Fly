@@ -3,7 +3,7 @@ import json
 import os
 import pathlib
 
-VERSION = "0.4.0"  # 与 更新日志.md 顶部一致
+VERSION = "0.5.0"  # 与 更新日志.md 顶部一致
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CONFIG_PATH = ROOT / "config.json"
@@ -35,6 +35,8 @@ DEFAULTS = {
     "tun": False,
     "tun_device": "PigHoushTun",
     "autostart": False,
+    "theme": "dark",          # dark / light，顶栏「换成浅色皮肤」按钮切换
+    "run_at_login": False,    # 开机自启（写 HKCU Run，普通权限）
     "system_proxy_on_exit": "restore",
 }
 

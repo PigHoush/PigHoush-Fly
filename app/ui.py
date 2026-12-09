@@ -1,5 +1,6 @@
 """PigHoush Fly 主界面（PySide6，深色，与 PigHoush 其它工具同一套视觉）。"""
 import collections
+import datetime
 import csv
 import pathlib
 import subprocess
@@ -15,63 +16,104 @@ from PySide6.QtWidgets import (
     QSizePolicy, QSystemTrayIcon, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
+import autostart
 import cfg as C
 import nodes
 import subs
 import winproxy
 from core import Api, ApiError, Core
 
-STYLE = """
-/* PigHoush Fly —— 对齐 _PigHoush UI 基座 深色基准
-   --bg #16181d / --card #1f2229 / --field #262a33 / --line #2e323c
-   --text #e8eaef / --muted #9aa1ad / --violet #4E9BE8 */
-QWidget { background:#16181d; color:#e8eaef; font-family:"Microsoft YaHei UI","Segoe UI"; font-size:13px; }
-QFrame#card { background:#1f2229; border:1px solid #2e323c; border-radius:12px; }
-QFrame#topbar { background:#0f1218; border:none; border-bottom:1px solid #2e323c; }
-QLabel#title { font-size:19px; font-weight:700; color:#e8eaef; background:transparent; letter-spacing:0.3px; }
-QLabel#sub { color:#7a828e; font-size:11.5px; background:transparent; letter-spacing:0.4px; }
-QLabel#sec { color:#9aa1ad; font-size:11.5px; font-weight:600; letter-spacing:1.2px; background:transparent; }
+import string
+
+# 色板两套：深色基准取 base.css 的 :root，浅色取 theme-light.css
+_PALETTES = {
+    "dark": {
+        "bg": "#16181d", "card": "#1f2229", "field": "#262a33",
+        "line": "#2e323c", "line2": "#3a3f4a",
+        "text": "#e8eaef", "muted": "#9aa1ad", "dim": "#7a828e",
+        "topbar": "#0f1218", "hover": "#2e323c", "press": "#22262e",
+        "head": "#22262e", "log": "#1a1d23",
+        "scroll": "rgba(148,163,184,56)",
+        "sel": "#262a33",
+        "danger_bg": "#2a1b1e", "danger_line": "#6b2f36", "danger": "#f87171",
+        "primary_hover": "#63a9ee",
+    },
+    "light": {
+        "bg": "#f2f7fc", "card": "#ffffff", "field": "#f7fbfe",
+        "line": "#d6e7f4", "line2": "#bbd9f0",
+        "text": "#2f4356", "muted": "#64788c", "dim": "#9db4c6",
+        "topbar": "#f2f7fc", "hover": "#f7fbfe", "press": "#eff6fc",
+        "head": "#f7fbfe", "log": "#f7fbfe",
+        "scroll": "rgba(120,150,175,76)",
+        "sel": "#e3effa",
+        "danger_bg": "#fdecef", "danger_line": "#fbc8d1", "danger": "#c5304e",
+        "primary_hover": "#3f8bdb",
+    },
+}
+
+_STYLE_TPL = string.Template("""/* PigHoush Fly —— 对齐 _PigHoush UI 基座（深色取 base.css / 浅色取 theme-light.css） */
+QWidget { background:$bg; color:$text; font-family:"Microsoft YaHei UI","Segoe UI"; font-size:13px; }
+QFrame#card { background:$card; border:1px solid $line; border-radius:12px; }
+QFrame#topbar { background:$topbar; border:none; border-bottom:1px solid $line; }
+QLabel#title { font-size:19px; font-weight:700; color:$text; background:transparent; letter-spacing:0.3px; }
+QLabel#sub { color:$dim; font-size:11.5px; background:transparent; letter-spacing:0.4px; }
+QLabel#sec { color:$muted; font-size:11.5px; font-weight:600; letter-spacing:1.2px; background:transparent; }
 QLabel { background:transparent; }
-QPushButton { background:#262a33; border:1px solid #3a3f4a; border-radius:8px; padding:6px 14px; color:#e8eaef; }
-QPushButton:hover { background:#2e323c; border-color:#4E9BE8; }
-QPushButton:pressed { background:#22262e; }
-QPushButton:disabled { color:#7a828e; border-color:#2e323c; }
-QPushButton#primary { background:#4E9BE8; border:1px solid #4E9BE8; color:#fff; font-weight:600; }
-QPushButton#primary:hover { background:#63a9ee; border-color:#63a9ee; }
-QPushButton#danger { background:#2a1b1e; border:1px solid #6b2f36; color:#f87171; }
-QPushButton#danger:hover { background:#332024; }
-QLineEdit, QSpinBox, QComboBox { background:#262a33; border:1px solid #3a3f4a; border-radius:8px; padding:5px 8px; color:#e8eaef; selection-background-color:#4E9BE8; }
+QLabel#metric { font-size:18px; font-weight:600; color:$text; background:transparent; }
+QLabel#dot_on { color:#3DBB86; font-size:16px; background:transparent; }
+QLabel#dot_off { color:$dim; font-size:16px; background:transparent; }
+QCheckBox#proc { color:$text; }
+QCheckBox#procdim { color:$dim; }
+QPushButton { background:$field; border:1px solid $line2; border-radius:8px; padding:6px 14px; color:$text; }
+QPushButton:hover { background:$hover; border-color:#4E9BE8; }
+QPushButton:pressed { background:$press; }
+QPushButton:disabled { color:$dim; border-color:$line; }
+QPushButton#primary { background:#4E9BE8; border:1px solid #4E9BE8; color:#ffffff; font-weight:600; }
+QPushButton#primary:hover { background:$primary_hover; border-color:$primary_hover; }
+QPushButton#ghost { background:transparent; border:1px solid $line2; color:$muted; font-weight:600; }
+QPushButton#ghost:hover { color:#4E9BE8; border-color:#4E9BE8; background:$hover; }
+QPushButton#danger { background:$danger_bg; border:1px solid $danger_line; color:$danger; }
+QPushButton#danger:hover { border-color:$danger; }
+QLineEdit, QSpinBox, QComboBox { background:$field; border:1px solid $line2; border-radius:8px; padding:5px 8px; color:$text; selection-background-color:#4E9BE8; }
 QLineEdit:focus, QSpinBox:focus, QComboBox:focus { border-color:#4E9BE8; }
 QComboBox::drop-down { border:none; width:18px; }
-QComboBox QAbstractItemView { background:#1f2229; border:1px solid #3a3f4a; selection-background-color:#2e323c; }
-QPlainTextEdit { background:#1a1d23; border:1px solid #2e323c; border-radius:10px; color:#9aa1ad; font-family:Consolas,"JetBrains Mono"; font-size:12px; selection-background-color:#4E9BE8; }
-QTableWidget { background:#1f2229; border:none; gridline-color:#2e323c; selection-background-color:#262a33; selection-color:#e8eaef; }
+QComboBox QAbstractItemView { background:$card; border:1px solid $line2; selection-background-color:$sel; color:$text; }
+QPlainTextEdit { background:$log; border:1px solid $line; border-radius:10px; color:$muted; font-family:Consolas; font-size:12px; selection-background-color:#4E9BE8; }
+QTableWidget { background:$card; border:none; gridline-color:$line; selection-background-color:$sel; selection-color:$text; color:$text; }
 QTableWidget::item { padding:4px 6px; }
-QHeaderView::section { background:#22262e; color:#9aa1ad; border:none; border-bottom:1px solid #2e323c; padding:6px; font-size:12px; }
-QListWidget { background:#1f2229; border:1px solid #2e323c; border-radius:10px; }
-QListWidget::item { padding:7px 6px; color:#9aa1ad; }
-QListWidget::item:selected { background:#262a33; color:#e8eaef; border-left:2px solid #4E9BE8; }
-QTabWidget::pane { border:none; background:#16181d; }
-QTabBar::tab { background:transparent; color:#9aa1ad; padding:8px 18px; border:none; border-bottom:2px solid transparent; }
-QTabBar::tab:selected { color:#e8eaef; border-bottom:2px solid #4E9BE8; }
-QTabBar::tab:hover { color:#e8eaef; }
-QCheckBox { padding:3px 4px; color:#e8eaef; }
-QCheckBox::indicator { width:14px; height:14px; border:1px solid #3a3f4a; border-radius:4px; background:#262a33; }
+QHeaderView::section { background:$head; color:$muted; border:none; border-bottom:1px solid $line; padding:6px; font-size:12px; }
+QListWidget { background:$card; border:1px solid $line; border-radius:10px; color:$text; }
+QListWidget::item { padding:7px 6px; color:$muted; }
+QListWidget::item:selected { background:$sel; color:$text; border-left:2px solid #4E9BE8; }
+QTabWidget::pane { border:none; background:$bg; }
+QTabBar::tab { background:transparent; color:$muted; padding:8px 18px; border:none; border-bottom:2px solid transparent; }
+QTabBar::tab:selected { color:$text; border-bottom:2px solid #4E9BE8; }
+QTabBar::tab:hover { color:$text; }
+QCheckBox { padding:3px 4px; color:$text; }
+QCheckBox::indicator { width:14px; height:14px; border:1px solid $line2; border-radius:4px; background:$field; }
 QCheckBox::indicator:checked { background:#4E9BE8; border-color:#4E9BE8; }
 QScrollArea { border:none; background:transparent; }
 QScrollBar:vertical { background:transparent; width:9px; margin:0; }
-QScrollBar::handle:vertical { background:rgba(148,163,184,0.22); border-radius:4px; min-height:28px; }
-QScrollBar::handle:vertical:hover { background:rgba(148,163,184,0.34); }
+QScrollBar::handle:vertical { background:$scroll; border-radius:4px; min-height:28px; }
 QScrollBar::add-line, QScrollBar::sub-line { height:0; }
-QSplitter::handle { background:#2e323c; }
-"""
+QSplitter::handle { background:$line; }
+""")
+
+
+def style_for(theme: str = "dark") -> str:
+    return _STYLE_TPL.substitute(_PALETTES.get(theme) or _PALETTES["dark"])
+
+
+STYLE = style_for("dark")
+MODE_LABEL = {"rule": "规则", "global": "全局", "direct": "直连"}
 
 ASSETS = pathlib.Path(__file__).resolve().parent / "assets"
 
 
-def icon_pixmap(size: int = 64) -> QPixmap:
-    """品牌 logo（方形透明版）；读不到就退回字母 P，不影响启动。"""
-    for name in ("logo.png", "logo-white.png"):
+def icon_pixmap(size: int = 64, theme: str = "dark") -> QPixmap:
+    """品牌 logo（方形透明版）。深色皮肤用白版，浅色皮肤用黑版；读不到就退回字母 P。"""
+    names = ("logo.png", "logo-white.png") if theme == "dark" else ("logo.png", "logo-dark.png")
+    for name in names:
         f = ASSETS / name
         if f.exists():
             pm = QPixmap(str(f))
@@ -93,13 +135,19 @@ def icon_pixmap(size: int = 64) -> QPixmap:
     return pm
 
 
-def app_icon() -> QIcon:
+def app_icon(theme: str = "dark") -> QIcon:
+    if theme == "light":
+        f = ASSETS / "logo-dark.png"
+        if f.exists():
+            ic = QIcon(str(f))
+            if not ic.isNull():
+                return ic
     ico = ASSETS / "app.ico"
     if ico.exists():
         ic = QIcon(str(ico))
         if not ic.isNull():
             return ic
-    return QIcon(icon_pixmap(64))
+    return QIcon(icon_pixmap(64, theme))
 
 
 def running_processes() -> list[str]:
@@ -125,12 +173,29 @@ class RateGraph(QWidget):
     DOWN = QColor("#4E9BE8")
     UP = QColor("#4ade80")
 
-    def __init__(self):
+    def __init__(self, theme: str = "dark"):
         super().__init__()
         self.up = collections.deque([0.0] * self.N, maxlen=self.N)
         self.down = collections.deque([0.0] * self.N, maxlen=self.N)
         self.setMinimumHeight(108)
         self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+        self.theme = theme
+        self._apply_theme()
+
+    def set_theme(self, theme: str):
+        self.theme = theme
+        self._apply_theme()
+
+    def _apply_theme(self):
+        if self.theme == "light":
+            self.bg = QColor("#ffffff")
+            self.grid_color = QColor(47, 67, 86, 22)
+            self.label_color = QColor("#64788c")
+        else:
+            self.bg = QColor("#1a1d23")
+            self.grid_color = QColor(148, 163, 184, 26)
+            self.label_color = QColor("#9aa1ad")
+        self.update()
 
     def push(self, up_bps, down_bps):
         self.up.append(max(0.0, float(up_bps)))
@@ -155,7 +220,7 @@ class RateGraph(QWidget):
         p.setRenderHint(QPainter.Antialiasing)
         r = self.rect().adjusted(0, 0, -1, -1)
         p.setPen(Qt.NoPen)
-        p.setBrush(QColor("#1a1d23"))
+        p.setBrush(self.bg)
         p.drawRoundedRect(r, 10, 10)
 
         top = r.top() + 26
@@ -166,7 +231,7 @@ class RateGraph(QWidget):
         w = max(1, right - left)
 
         # 网格
-        p.setPen(QPen(QColor(148, 163, 184, 26), 1))
+        p.setPen(QPen(self.grid_color, 1))
         for k in range(1, 4):
             y = top + h * k / 4
             p.drawLine(left, int(y), right, int(y))
@@ -207,7 +272,7 @@ class RateGraph(QWidget):
         curve(self.up, self.UP)
 
         # 标题与峰值
-        p.setPen(QColor("#9aa1ad"))
+        p.setPen(self.label_color)
         f = QFont("Microsoft YaHei UI", 8)
         p.setFont(f)
         p.drawText(r.adjusted(12, 7, 0, 0), Qt.AlignTop | Qt.AlignLeft, "速率趋势 · 近 60 秒")
@@ -274,10 +339,12 @@ class MainWindow(QMainWindow):
         self._pool = QThreadPool(self)
         self._pool.setMaxThreadCount(8)
 
+        self.theme = str(self.cfg.get("theme") or "dark")
         self.setWindowTitle("PigHoush Fly")
-        self.setWindowIcon(app_icon())
+        self.setWindowIcon(app_icon(self.theme))
         self.resize(920, 720)
         self._build()
+        self._apply_theme(self.theme)
 
         self.timer = QTimer(self)
         self.timer.setInterval(1000)
@@ -299,7 +366,8 @@ class MainWindow(QMainWindow):
         row.setSpacing(13)
 
         logo = QLabel()
-        logo.setPixmap(icon_pixmap(42))
+        self.logo_lab = logo
+        logo.setPixmap(icon_pixmap(42, getattr(self, "theme", "dark")))
         logo.setFixedSize(42, 42)
         logo.setStyleSheet("background:transparent;")
         row.addWidget(logo)
@@ -315,8 +383,14 @@ class MainWindow(QMainWindow):
         row.addLayout(tbox)
         row.addStretch(1)
 
+        self.btn_theme = QPushButton("换成浅色皮肤")
+        self.btn_theme.setObjectName("ghost")
+        self.btn_theme.clicked.connect(self._toggle_theme)
+        row.addWidget(self.btn_theme)
+        row.addSpacing(6)
+
         self.dot = QLabel("●")
-        self.dot.setStyleSheet("color:#7a828e; font-size:16px; background:transparent;")
+        self.dot.setObjectName("dot_off")
         row.addWidget(self.dot)
         self.state_lab = QLabel("已停止")
         self.state_lab.setObjectName("sub")
@@ -394,6 +468,31 @@ class MainWindow(QMainWindow):
         self.btn_restore.clicked.connect(self._restore_system_proxy)
         row2.addWidget(self.btn_restore)
         ctl.layout_.addLayout(row2)
+
+        # 出站模式（对齐 FlClash）+ 开机自启
+        row3 = QHBoxLayout()
+        row3.addWidget(QLabel("出站模式"))
+        self.cb_mode = QComboBox()
+        self.cb_mode.addItem("规则（按订阅规则分流）", "rule")
+        self.cb_mode.addItem("全局（全部走代理）", "global")
+        self.cb_mode.addItem("直连（不走代理）", "direct")
+        self.cb_mode.setToolTip("切的是内核运行态（PATCH /configs 的 mode），不重启内核")
+        self.cb_mode.activated.connect(self._on_mode_changed)
+        row3.addWidget(self.cb_mode)
+        row3.addSpacing(14)
+        self.cb_runlogin = QCheckBox("开机自启")
+        self.cb_runlogin.setToolTip(
+            "写 HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run 一条值（普通权限）。\\n"
+            "TUN 建虚拟网卡要提权，开机自启起来的实例默认不带 TUN，需要时请手动用 start.bat。"
+        )
+        try:
+            self.cb_runlogin.setChecked(autostart.is_enabled())
+        except Exception:
+            self.cb_runlogin.setChecked(bool(self.cfg.get("run_at_login")))
+        self.cb_runlogin.stateChanged.connect(self._toggle_runlogin)
+        row3.addWidget(self.cb_runlogin)
+        row3.addStretch(1)
+        ctl.layout_.addLayout(row3)
         outer.addWidget(ctl)
 
         # 白名单卡
@@ -442,15 +541,22 @@ class MainWindow(QMainWindow):
         outer.addWidget(st)
 
         # 日志
+        logcard = Card()
+        lab_log = QLabel("运行日志")
+        lab_log.setObjectName("sub")
+        logcard.layout_.addWidget(lab_log)
         self.logbox = QPlainTextEdit()
         self.logbox.setReadOnly(True)
         self.logbox.setMaximumBlockCount(600)
         self.logbox.setFixedHeight(110)
-        outer.addWidget(self.logbox)
+        logcard.layout_.addWidget(self.logbox)
+        outer.addWidget(logcard)
 
         self.tabs.addTab(page_overview, "概览")
         self.tabs.addTab(self._build_subs_page(), "订阅")
         self.tabs.addTab(self._build_nodes_page(), "节点")
+        self.page_conn = self._build_connections_page()
+        self.tabs.addTab(self.page_conn, "连接")
 
         root = QWidget()
         col = QVBoxLayout(root)
@@ -632,6 +738,179 @@ class MainWindow(QMainWindow):
         self.log(f"已从文件导入：节点 {stats['proxies']} 个 / 组 {stats['groups']} 个")
         self._sync_sub_label()
         self._load_nodes()
+
+
+    # ---------------- 连接页（对齐 FlClash 的实时连接） ----------------
+    def _build_connections_page(self):
+        page = QWidget()
+        outer = QVBoxLayout(page)
+        outer.setContentsMargins(18, 16, 18, 16)
+        outer.setSpacing(10)
+
+        bar = QHBoxLayout()
+        self.ed_conn = QLineEdit()
+        self.ed_conn.setPlaceholderText("搜索目标主机 / 规则 / 链路…")
+        self.ed_conn.textChanged.connect(lambda *_: self._fill_connections())
+        bar.addWidget(self.ed_conn, 1)
+        self.cb_conn_auto = QCheckBox("自动刷新 1s")
+        self.cb_conn_auto.setChecked(True)
+        bar.addWidget(self.cb_conn_auto)
+        btn_refresh = QPushButton("刷新")
+        btn_refresh.clicked.connect(self.refresh_connections)
+        bar.addWidget(btn_refresh)
+        btn_all = QPushButton("全部断开")
+        btn_all.setObjectName("danger")
+        btn_all.clicked.connect(self._close_all_conns)
+        bar.addWidget(btn_all)
+        outer.addLayout(bar)
+
+        self.tbl_conn = QTableWidget(0, 6)
+        self.tbl_conn.setHorizontalHeaderLabels(["目标", "规则", "链路", "上传", "下载", "时长"])
+        self.tbl_conn.verticalHeader().setVisible(False)
+        self.tbl_conn.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.tbl_conn.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.tbl_conn.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.tbl_conn.setShowGrid(False)
+        hc = self.tbl_conn.horizontalHeader()
+        hc.setSectionResizeMode(0, QHeaderView.Stretch)
+        hc.setMinimumSectionSize(64)
+        for i, w in ((1, 132), (2, 200), (3, 96), (4, 96), (5, 76)):
+            hc.setSectionResizeMode(i, QHeaderView.Fixed)
+            hc.resizeSection(i, w)
+        self.tbl_conn.doubleClicked.connect(lambda *_: self._close_selected_conn())
+        outer.addWidget(self.tbl_conn, 1)
+
+        self.lab_conn_page = QLabel("")
+        self.lab_conn_page.setObjectName("sub")
+        outer.addWidget(self.lab_conn_page)
+        self._conns = []
+        return page
+
+    @staticmethod
+    def _conn_host(c) -> str:
+        m = c.get("metadata") or {}
+        return str(m.get("host") or m.get("destinationIP") or "")
+
+    def refresh_connections(self):
+        if not self.core.is_running():
+            self._conns = []
+            self.tbl_conn.setRowCount(0)
+            self.lab_conn_page.setText("内核未运行：连接列表要内核在线才能读。")
+            return
+        try:
+            self._conns = self.core.connections() or []
+        except Exception:
+            self._conns = []
+        self._fill_connections()
+
+    def _fill_connections(self):
+        q = (self.ed_conn.text() or "").strip().lower()
+        rows = []
+        for c in self._conns:
+            host = self._conn_host(c)
+            rule = str(c.get("rule") or "")
+            chain = " → ".join(c.get("chains") or [])
+            if q and q not in f"{host} {rule} {chain}".lower():
+                continue
+            rows.append((c, host, rule, chain))
+        self.tbl_conn.setRowCount(len(rows))
+        for r, (c, host, rule, chain) in enumerate(rows):
+            dur = "—"
+            try:
+                start = str(c.get("start") or "")
+                if start:
+                    ts = start.replace("Z", "+00:00")
+                    dt = datetime.datetime.fromisoformat(ts)
+                    now = datetime.datetime.now(dt.tzinfo) if dt.tzinfo else datetime.datetime.now()
+                    sec = max(0, int((now - dt).total_seconds()))
+                    dur = f"{sec // 60}m{sec % 60:02d}s" if sec >= 60 else f"{sec}s"
+            except Exception:
+                dur = "—"
+            cells = [host or "(无主机)", rule or "—", chain or "—",
+                     self._rate(c.get("upload") or 0), self._rate(c.get("download") or 0), dur]
+            for col, text in enumerate(cells):
+                item = QTableWidgetItem(text)
+                if col == 0:
+                    item.setData(Qt.UserRole, str(c.get("id") or ""))
+                if col >= 3:
+                    item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                self.tbl_conn.setItem(r, col, item)
+        total_up = sum(int(c.get("upload") or 0) for c in self._conns)
+        total_dn = sum(int(c.get("download") or 0) for c in self._conns)
+        self.lab_conn_page.setText(
+            f"共 {len(self._conns)} 条连接（显示 {len(rows)} 条） · "
+            f"累计上传 {self._rate(total_up)} · 累计下载 {self._rate(total_dn)} · 双击某行可断开该连接"
+        )
+
+    def _close_selected_conn(self):
+        r = self.tbl_conn.currentRow()
+        if r < 0:
+            return
+        item = self.tbl_conn.item(r, 0)
+        cid = item.data(Qt.UserRole) if item else ""
+        if not cid:
+            return
+        host = item.text()
+        if QMessageBox.question(self, "断开连接", f"断开到 {host} 这条连接？") != QMessageBox.Yes:
+            return
+        try:
+            self.core.close_connection(cid)
+            self.log(f"已断开：{host}")
+        except Exception as e:
+            self.log(f"[ERR] 断开失败: {e}")
+        self.refresh_connections()
+
+    def _close_all_conns(self):
+        if not self.core.is_running():
+            self.log("内核没运行")
+            return
+        if QMessageBox.question(self, "断开全部", "断开当前所有连接？（正在用的会立刻重连）") != QMessageBox.Yes:
+            return
+        try:
+            self.core.close_all_connections()
+            self.log("已断开全部连接")
+        except Exception as e:
+            self.log(f"[ERR] 断开全部失败: {e}")
+        self.refresh_connections()
+
+    # ---------------- 出站模式 / 开机自启 ----------------
+    def _on_mode_changed(self, _idx=0):
+        if not self.core.is_running():
+            self._sync_mode_combo()
+            self.log("内核没运行：先把内核起来再切出站模式")
+            return
+        mode = self.cb_mode.currentData()
+        try:
+            got = self.core.set_mode(mode)
+            self.log(f"出站模式已切为 {MODE_LABEL.get(got, got)}")
+        except Exception as e:
+            self.log(f"[ERR] 切出站模式失败: {e}")
+        self._sync_mode_combo()
+
+    def _sync_mode_combo(self):
+        cur = self.core.get_mode() if self.core.is_running() else ""
+        if not cur:
+            return
+        idx = self.cb_mode.findData(cur)
+        if idx >= 0:
+            self.cb_mode.blockSignals(True)
+            self.cb_mode.setCurrentIndex(idx)
+            self.cb_mode.blockSignals(False)
+
+    def _toggle_runlogin(self, *_):
+        on = self.cb_runlogin.isChecked()
+        root = str(self.root)
+        try:
+            if on:
+                cmd = autostart.enable(root, autostart.current_python(self.cfg, root))
+                self.log(f"开机自启已开（普通权限）：{cmd}")
+            else:
+                autostart.disable()
+                self.log("开机自启已关")
+        except Exception as e:
+            self.log(f"[ERR] 开机自启设置失败: {e}")
+        self.cfg["run_at_login"] = on
+        C.save(self.cfg)
 
     # ---------------- 节点页 ----------------
     def _build_nodes_page(self):
@@ -895,7 +1174,7 @@ class MainWindow(QMainWindow):
         lab = QLabel(title)
         lab.setObjectName("sub")
         val = QLabel(value)
-        val.setStyleSheet("font-size:18px; font-weight:600; color:#f2f6ff;")
+        val.setObjectName("metric")
         box.addWidget(lab)
         box.addWidget(val)
         row.addLayout(box)
@@ -939,7 +1218,7 @@ class MainWindow(QMainWindow):
             cb.stateChanged.connect(self._toggle_whitelist)
             self.host_layout.insertWidget(self.host_layout.count() - 1, cb)
             self._rows[name] = (cb, name in procs)
-            cb.setStyleSheet("color:#d8dee9;" if name in procs else "color:#6b7688;")
+            cb.setObjectName("proc" if name in procs else "procdim")
         self._filter_rows(self.search.text())
 
     def _filter_rows(self, text: str):
@@ -1006,9 +1285,8 @@ class MainWindow(QMainWindow):
     def _sync_state(self):
         running = self.core.is_running()
         self.state_lab.setText("运行中" if running else "已停止")
-        self.dot.setStyleSheet(
-            "color:#3ba55d; font-size:16px;" if running else "color:#5a6478; font-size:16px;"
-        )
+        self.dot.setObjectName("dot_on" if running else "dot_off")
+        self.dot.setStyleSheet("")  # 让 objectName 样式生效
         self.btn_toggle.setText("停止内核" if running else "启动内核")
         self.btn_toggle.setObjectName("danger" if running else "primary")
         self.btn_toggle.setStyleSheet("")  # 让 objectName 样式生效
@@ -1035,7 +1313,46 @@ class MainWindow(QMainWindow):
     def _restore_system_proxy(self):
         self.log(winproxy.restore(self.root))
 
+    def _toggle_theme(self):
+        self._apply_theme("light" if self.theme == "dark" else "dark", save=True)
+
+    def _apply_theme(self, theme: str, save: bool = False):
+        self.theme = theme if theme in ("dark", "light") else "dark"
+        app = QApplication.instance()
+        if app:
+            app.setStyleSheet(style_for(self.theme))
+        if hasattr(self, "btn_theme"):
+            self.btn_theme.setText("换成深色皮肤" if self.theme == "light" else "换成浅色皮肤")
+        if hasattr(self, "logo_lab"):
+            self.logo_lab.setPixmap(icon_pixmap(42, self.theme))
+        self.setWindowIcon(app_icon(self.theme))
+        if hasattr(self, "graph"):
+            self.graph.set_theme(self.theme)
+        if self._tray:
+            self._tray.setIcon(app_icon(self.theme))
+        for wd in self.findChildren(QWidget):
+            try:
+                wd.style().unpolish(wd)
+                wd.style().polish(wd)
+            except Exception:
+                pass
+        self.update()
+        if save:
+            self.cfg["theme"] = self.theme
+            C.save(self.cfg)
+            self.log("皮肤已切换为" + ("浅色" if self.theme == "light" else "深色"))
+
+    def _tick_conn_page(self):
+        if not hasattr(self, "page_conn"):
+            return
+        if self.tabs.currentWidget() is not self.page_conn:
+            return
+        if not self.cb_conn_auto.isChecked():
+            return
+        self.refresh_connections()
+
     def _tick(self):
+        self._tick_conn_page()
         running = self.core.is_running()
         if not running:
             self._sync_state()
@@ -1051,6 +1368,9 @@ class MainWindow(QMainWindow):
         self.graph.push(d_up, d_down)
         self._last_up, self._last_down = up, down
         self._sync_state()
+        self._mode_cnt = getattr(self, "_mode_cnt", 0) + 1
+        if self._mode_cnt % 5 == 0:
+            self._sync_mode_combo()
 
     @staticmethod
     def _rate(delta: int) -> str:
@@ -1096,7 +1416,8 @@ class MainWindow(QMainWindow):
 def main() -> int:
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
-    app.setStyleSheet(STYLE)
+    _c = C.load()
+    app.setStyleSheet(style_for(str(_c.get("theme") or "dark")))
     w = MainWindow()
     w.show()
     return app.exec()
