@@ -41,7 +41,7 @@ def run() -> int:
     ok = 0
     total = 0
 
-    say(f"PigHoush Proxy 自检 · 根目录 {ROOT}")
+    say(f"PigHoush Fly 自检 · 根目录 {ROOT}")
     say(f"解释器：{sys.executable}")
     say()
 

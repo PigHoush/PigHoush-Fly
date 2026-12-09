@@ -1,16 +1,18 @@
-"""PigHoush Proxy 主界面（PySide6，深色，与 PigHoush 其它工具同一套视觉）。"""
+"""PigHoush Fly 主界面（PySide6，深色，与 PigHoush 其它工具同一套视觉）。"""
+import collections
 import csv
 import pathlib
 import subprocess
 import sys
 
 from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QFont, QIcon, QPainter, QPixmap
+from PySide6.QtGui import (QAction, QBrush, QColor, QFont, QIcon, QLinearGradient,
+                              QPainter, QPainterPath, QPen, QPixmap)
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout,
     QHeaderView, QLabel, QLineEdit, QListWidget, QMainWindow, QMenu, QMessageBox,
     QPlainTextEdit, QPushButton, QScrollArea, QSpinBox, QSplitter,
-    QSystemTrayIcon, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QSizePolicy, QSystemTrayIcon, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 import cfg as C
@@ -20,31 +22,66 @@ import winproxy
 from core import Api, ApiError, Core
 
 STYLE = """
-QWidget { background:#0b0e13; color:#d8dee9; font-family:"Microsoft YaHei UI","Segoe UI"; font-size:13px; }
-QFrame#card { background:#121722; border:1px solid #1e2635; border-radius:10px; }
-QLabel#title { font-size:20px; font-weight:600; color:#f2f6ff; }
-QLabel#sub { color:#7b8798; font-size:12px; }
-QLabel#sec { color:#8fa3c0; font-size:12px; font-weight:600; letter-spacing:1px; }
-QPushButton { background:#1b2434; border:1px solid #2b3648; border-radius:7px; padding:6px 14px; }
-QPushButton:hover { background:#233047; }
-QPushButton#primary { background:#2f6df6; border:1px solid #2f6df6; color:#fff; font-weight:600; }
-QPushButton#primary:hover { background:#3d7bff; }
-QPushButton#danger { background:#3a1e22; border:1px solid #6b2f36; color:#ff9aa6; }
-QLineEdit, QSpinBox, QComboBox { background:#0e131c; border:1px solid #232c3b; border-radius:7px; padding:5px 8px; }
-QPlainTextEdit { background:#080b10; border:1px solid #1b2231; border-radius:8px; color:#8fa3c0; font-family:Consolas; font-size:12px; }
-QScrollArea { border:none; }
-QCheckBox { padding:3px 4px; }
-QCheckBox::indicator { width:14px; height:14px; }
-QComboBox QAbstractItemView { background:#121722; selection-background-color:#233047; }
+/* PigHoush Fly —— 对齐 _PigHoush UI 基座 深色基准
+   --bg #16181d / --card #1f2229 / --field #262a33 / --line #2e323c
+   --text #e8eaef / --muted #9aa1ad / --violet #4E9BE8 */
+QWidget { background:#16181d; color:#e8eaef; font-family:"Microsoft YaHei UI","Segoe UI"; font-size:13px; }
+QFrame#card { background:#1f2229; border:1px solid #2e323c; border-radius:12px; }
+QFrame#topbar { background:#0f1218; border:none; border-bottom:1px solid #2e323c; }
+QLabel#title { font-size:19px; font-weight:700; color:#e8eaef; background:transparent; letter-spacing:0.3px; }
+QLabel#sub { color:#7a828e; font-size:11.5px; background:transparent; letter-spacing:0.4px; }
+QLabel#sec { color:#9aa1ad; font-size:11.5px; font-weight:600; letter-spacing:1.2px; background:transparent; }
+QLabel { background:transparent; }
+QPushButton { background:#262a33; border:1px solid #3a3f4a; border-radius:8px; padding:6px 14px; color:#e8eaef; }
+QPushButton:hover { background:#2e323c; border-color:#4E9BE8; }
+QPushButton:pressed { background:#22262e; }
+QPushButton:disabled { color:#7a828e; border-color:#2e323c; }
+QPushButton#primary { background:#4E9BE8; border:1px solid #4E9BE8; color:#fff; font-weight:600; }
+QPushButton#primary:hover { background:#63a9ee; border-color:#63a9ee; }
+QPushButton#danger { background:#2a1b1e; border:1px solid #6b2f36; color:#f87171; }
+QPushButton#danger:hover { background:#332024; }
+QLineEdit, QSpinBox, QComboBox { background:#262a33; border:1px solid #3a3f4a; border-radius:8px; padding:5px 8px; color:#e8eaef; selection-background-color:#4E9BE8; }
+QLineEdit:focus, QSpinBox:focus, QComboBox:focus { border-color:#4E9BE8; }
+QComboBox::drop-down { border:none; width:18px; }
+QComboBox QAbstractItemView { background:#1f2229; border:1px solid #3a3f4a; selection-background-color:#2e323c; }
+QPlainTextEdit { background:#1a1d23; border:1px solid #2e323c; border-radius:10px; color:#9aa1ad; font-family:Consolas,"JetBrains Mono"; font-size:12px; selection-background-color:#4E9BE8; }
+QTableWidget { background:#1f2229; border:none; gridline-color:#2e323c; selection-background-color:#262a33; selection-color:#e8eaef; }
+QTableWidget::item { padding:4px 6px; }
+QHeaderView::section { background:#22262e; color:#9aa1ad; border:none; border-bottom:1px solid #2e323c; padding:6px; font-size:12px; }
+QListWidget { background:#1f2229; border:1px solid #2e323c; border-radius:10px; }
+QListWidget::item { padding:7px 6px; color:#9aa1ad; }
+QListWidget::item:selected { background:#262a33; color:#e8eaef; border-left:2px solid #4E9BE8; }
+QTabWidget::pane { border:none; background:#16181d; }
+QTabBar::tab { background:transparent; color:#9aa1ad; padding:8px 18px; border:none; border-bottom:2px solid transparent; }
+QTabBar::tab:selected { color:#e8eaef; border-bottom:2px solid #4E9BE8; }
+QTabBar::tab:hover { color:#e8eaef; }
+QCheckBox { padding:3px 4px; color:#e8eaef; }
+QCheckBox::indicator { width:14px; height:14px; border:1px solid #3a3f4a; border-radius:4px; background:#262a33; }
+QCheckBox::indicator:checked { background:#4E9BE8; border-color:#4E9BE8; }
+QScrollArea { border:none; background:transparent; }
+QScrollBar:vertical { background:transparent; width:9px; margin:0; }
+QScrollBar::handle:vertical { background:rgba(148,163,184,0.22); border-radius:4px; min-height:28px; }
+QScrollBar::handle:vertical:hover { background:rgba(148,163,184,0.34); }
+QScrollBar::add-line, QScrollBar::sub-line { height:0; }
+QSplitter::handle { background:#2e323c; }
 """
+
+ASSETS = pathlib.Path(__file__).resolve().parent / "assets"
 
 
 def icon_pixmap(size: int = 64) -> QPixmap:
+    """品牌 logo（方形透明版）；读不到就退回字母 P，不影响启动。"""
+    for name in ("logo.png", "logo-white.png"):
+        f = ASSETS / name
+        if f.exists():
+            pm = QPixmap(str(f))
+            if not pm.isNull():
+                return pm.scaled(size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
     pm = QPixmap(size, size)
     pm.fill(Qt.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.Antialiasing)
-    p.setBrush(QColor("#2f6df6"))
+    p.setBrush(QColor("#4E9BE8"))
     p.setPen(Qt.NoPen)
     p.drawRoundedRect(2, 2, size - 4, size - 4, 14, 14)
     p.setPen(QColor("#ffffff"))
@@ -54,6 +91,15 @@ def icon_pixmap(size: int = 64) -> QPixmap:
     p.drawText(pm.rect(), Qt.AlignCenter, "P")
     p.end()
     return pm
+
+
+def app_icon() -> QIcon:
+    ico = ASSETS / "app.ico"
+    if ico.exists():
+        ic = QIcon(str(ico))
+        if not ic.isNull():
+            return ic
+    return QIcon(icon_pixmap(64))
 
 
 def running_processes() -> list[str]:
@@ -66,6 +112,110 @@ def running_processes() -> list[str]:
         return sorted(n for n in names if n.endswith(".exe"))
     except Exception:
         return []
+
+
+class RateGraph(QWidget):
+    """基座式速率趋势曲线：向下填充面积 + 描边，滚动 60 秒。
+
+    视觉照 _PigHoush UI 基座 monitor.js 的曲线：深底 #1a1d23、淡网格、
+    面积渐变由实到透、2px 描边；下行 #4E9BE8，上行 #4ade80。
+    """
+
+    N = 60
+    DOWN = QColor("#4E9BE8")
+    UP = QColor("#4ade80")
+
+    def __init__(self):
+        super().__init__()
+        self.up = collections.deque([0.0] * self.N, maxlen=self.N)
+        self.down = collections.deque([0.0] * self.N, maxlen=self.N)
+        self.setMinimumHeight(108)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
+    def push(self, up_bps, down_bps):
+        self.up.append(max(0.0, float(up_bps)))
+        self.down.append(max(0.0, float(down_bps)))
+        self.update()
+
+    @staticmethod
+    def _fmt(bps: float) -> str:
+        if bps >= 1024 * 1024:
+            return f"{bps / 1024 / 1024:.1f}M/s"
+        if bps >= 1024:
+            return f"{bps / 1024:.0f}K/s"
+        return f"{int(bps)}B/s"
+
+    def _scale(self) -> float:
+        peak = max(max(self.up), max(self.down), 1.0)
+        # 给峰值留 25% 顶空，最小 64 KB/s，避免小流量时曲线贴顶
+        return max(peak * 1.25, 64 * 1024)
+
+    def paintEvent(self, _e):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        r = self.rect().adjusted(0, 0, -1, -1)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor("#1a1d23"))
+        p.drawRoundedRect(r, 10, 10)
+
+        top = r.top() + 26
+        bot = r.bottom() - 10
+        h = max(1, bot - top)
+        left = r.left() + 10
+        right = r.right() - 10
+        w = max(1, right - left)
+
+        # 网格
+        p.setPen(QPen(QColor(148, 163, 184, 26), 1))
+        for k in range(1, 4):
+            y = top + h * k / 4
+            p.drawLine(left, int(y), right, int(y))
+
+        scale = self._scale()
+        step = w / (self.N - 1)
+
+        def curve(data, color):
+            path = QPainterPath()
+            pts = []
+            for i, v in enumerate(data):
+                x = left + i * step
+                y = bot - min(1.0, v / scale) * h
+                pts.append((x, y))
+            path.moveTo(pts[0][0], pts[0][1])
+            for x, y in pts[1:]:
+                path.lineTo(x, y)
+            # 面积填充
+            fill = QPainterPath(path)
+            fill.lineTo(pts[-1][0], bot)
+            fill.lineTo(pts[0][0], bot)
+            fill.closeSubpath()
+            grad = QLinearGradient(0, top, 0, bot)
+            c1 = QColor(color)
+            c1.setAlpha(110)
+            c2 = QColor(color)
+            c2.setAlpha(12)
+            grad.setColorAt(0.0, c1)
+            grad.setColorAt(1.0, c2)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QBrush(grad))
+            p.drawPath(fill)
+            p.setPen(QPen(color, 2))
+            p.setBrush(Qt.NoBrush)
+            p.drawPath(path)
+
+        curve(self.down, self.DOWN)
+        curve(self.up, self.UP)
+
+        # 标题与峰值
+        p.setPen(QColor("#9aa1ad"))
+        f = QFont("Microsoft YaHei UI", 8)
+        p.setFont(f)
+        p.drawText(r.adjusted(12, 7, 0, 0), Qt.AlignTop | Qt.AlignLeft, "速率趋势 · 近 60 秒")
+        p.setFont(QFont("Consolas", 8))
+        p.setPen(self.DOWN)
+        p.drawText(r.adjusted(0, 7, -12, 0), Qt.AlignTop | Qt.AlignRight,
+                   f"↓ {self._fmt(self.down[-1])}   ↑ {self._fmt(self.up[-1])}")
+        p.end()
 
 
 class Card(QFrame):
@@ -120,12 +270,13 @@ class MainWindow(QMainWindow):
         self._groups = []
         self._node_rows = {}
         self._pending_delays = 0
+        self._url_masked = False
         self._pool = QThreadPool(self)
         self._pool.setMaxThreadCount(8)
 
-        self.setWindowTitle("PigHoush Proxy")
-        self.setWindowIcon(QIcon(icon_pixmap(64)))
-        self.resize(880, 700)
+        self.setWindowTitle("PigHoush Fly")
+        self.setWindowIcon(app_icon())
+        self.resize(920, 720)
         self._build()
 
         self.timer = QTimer(self)
@@ -138,6 +289,40 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(600, self._start_core)
 
     # ---------------- UI ----------------
+    def _build_topbar(self) -> QFrame:
+        """基座顶栏：品牌区（logo + 名称 + 副标题）+ 监控条 + 状态。"""
+        bar = QFrame()
+        bar.setObjectName("topbar")
+        bar.setFixedHeight(66)
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(18, 9, 18, 9)
+        row.setSpacing(13)
+
+        logo = QLabel()
+        logo.setPixmap(icon_pixmap(42))
+        logo.setFixedSize(42, 42)
+        logo.setStyleSheet("background:transparent;")
+        row.addWidget(logo)
+
+        tbox = QVBoxLayout()
+        tbox.setSpacing(1)
+        t = QLabel('PigHoush <span style="color:#4E9BE8;">Fly</span>')
+        t.setObjectName("title")
+        tbox.addWidget(t)
+        self.sub = QLabel("mihomo 内核 · 按进程放行")
+        self.sub.setObjectName("sub")
+        tbox.addWidget(self.sub)
+        row.addLayout(tbox)
+        row.addStretch(1)
+
+        self.dot = QLabel("●")
+        self.dot.setStyleSheet("color:#7a828e; font-size:16px; background:transparent;")
+        row.addWidget(self.dot)
+        self.state_lab = QLabel("已停止")
+        self.state_lab.setObjectName("sub")
+        row.addWidget(self.state_lab)
+        return bar
+
     def _build(self):
         self.tabs = QTabWidget()
         page_overview = QWidget()
@@ -145,28 +330,6 @@ class MainWindow(QMainWindow):
         outer.setContentsMargins(18, 16, 18, 16)
         outer.setSpacing(12)
 
-        # 头部
-        head = QHBoxLayout()
-        logo = QLabel()
-        logo.setPixmap(icon_pixmap(44))
-        head.addWidget(logo)
-        tbox = QVBoxLayout()
-        tbox.setSpacing(0)
-        t = QLabel("PigHoush Proxy")
-        t.setObjectName("title")
-        self.sub = QLabel("内核 mihomo · 按进程放行")
-        self.sub.setObjectName("sub")
-        tbox.addWidget(t)
-        tbox.addWidget(self.sub)
-        head.addLayout(tbox)
-        head.addStretch(1)
-        self.dot = QLabel("●")
-        self.dot.setStyleSheet("color:#5a6478; font-size:16px;")
-        head.addWidget(self.dot)
-        self.state_lab = QLabel("已停止")
-        self.state_lab.setObjectName("sub")
-        head.addWidget(self.state_lab)
-        outer.addLayout(head)
 
         # 控制卡
         ctl = Card()
@@ -274,6 +437,8 @@ class MainWindow(QMainWindow):
         self.lab_up = self._metric(srow, "上行", "0 B/s")
         self.lab_down = self._metric(srow, "下行", "0 B/s")
         st.layout_.addLayout(srow)
+        self.graph = RateGraph()
+        st.layout_.addWidget(self.graph)
         outer.addWidget(st)
 
         # 日志
@@ -286,7 +451,14 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(page_overview, "概览")
         self.tabs.addTab(self._build_subs_page(), "订阅")
         self.tabs.addTab(self._build_nodes_page(), "节点")
-        self.setCentralWidget(self.tabs)
+
+        root = QWidget()
+        col = QVBoxLayout(root)
+        col.setContentsMargins(0, 0, 0, 0)
+        col.setSpacing(0)
+        col.addWidget(self._build_topbar())
+        col.addWidget(self.tabs, 1)
+        self.setCentralWidget(root)
         self._sync_sub_label()
         self._build_tray()
         self._sync_labels()
@@ -302,6 +474,7 @@ class MainWindow(QMainWindow):
         card.section("订阅地址 · 粘机场给的 Clash / mihomo 链接")
         row = QHBoxLayout()
         self.ed_url = QLineEdit()
+        self.ed_url.textEdited.connect(self._on_url_typed)
         self.ed_url.setPlaceholderText("https://…/subscribe?token=…  （要 Clash / mihomo 格式，不是 base64 节点列表）")
         row.addWidget(self.ed_url, 1)
         btn_paste = QPushButton("从剪贴板粘贴")
@@ -372,13 +545,17 @@ class MainWindow(QMainWindow):
             )
         self.lab_sub.setText(txt)
         if m.get("url"):
-            self.ed_url.setText(m["url"])
+            # 输入框只显示打码地址；完整 URL 只在「复制当前地址」时进剪贴板
+            self._url_masked = True
+            self.ed_url.setText(self._mask_url(m["url"]))
+            self.ed_url.setToolTip("这里显示的是打码地址；要完整地址点「复制当前地址」")
 
     def _paste_clipboard(self):
         text = QApplication.clipboard().text().strip()
         if not text:
             self.log("剪贴板是空的")
             return
+        self._url_masked = False
         self.ed_url.setText(text)
         self.log(f"已从剪贴板取到 {len(text)} 字符，点「导入并启用」生效")
 
@@ -390,8 +567,14 @@ class MainWindow(QMainWindow):
         QApplication.clipboard().setText(url)
         self.log("订阅地址已复制到剪贴板")
 
-    def _import_subscription(self):
-        url = self.ed_url.text().strip()
+    def _import_subscription(self, *_, url_override=None):
+        url = (url_override if isinstance(url_override, str) else "").strip() or self.ed_url.text().strip()
+        if self._url_masked and not isinstance(url_override, str):
+            QMessageBox.information(
+                self, "输入框里是打码地址",
+                "要换订阅，请粘贴完整的新链接；\n只想刷新当前这个订阅，用「更新订阅」。",
+            )
+            return
         if not subs.looks_like_url(url):
             QMessageBox.warning(self, "地址不对", "订阅地址要以 http:// 或 https:// 开头。")
             return
@@ -419,12 +602,16 @@ class MainWindow(QMainWindow):
             self.log("新订阅已落盘；点「重载规则」让内核生效")
 
     def _update_subscription(self):
-        url = str(self.cfg.get("subscription_url") or "") or self.ed_url.text().strip()
+        url = str(self.cfg.get("subscription_url") or "")
+        if not subs.looks_like_url(url):
+            url = "" if self._url_masked else self.ed_url.text().strip()
         if not subs.looks_like_url(url):
             QMessageBox.warning(self, "没有地址", "先导入一次订阅，或把地址填进输入框。")
             return
-        self.ed_url.setText(url)
-        self._import_subscription()
+        self._import_subscription(url_override=url)
+
+    def _on_url_typed(self, _text=""):
+        self._url_masked = False
 
     def _import_file(self):
         from PySide6.QtWidgets import QFileDialog
@@ -496,8 +683,10 @@ class MainWindow(QMainWindow):
         self.tbl_nodes.setShowGrid(False)
         hh = self.tbl_nodes.horizontalHeader()
         hh.setSectionResizeMode(0, QHeaderView.Stretch)
-        for i in (1, 2, 3):
-            hh.setSectionResizeMode(i, QHeaderView.ResizeToContents)
+        hh.setMinimumSectionSize(64)
+        for i, w in ((1, 98), (2, 92), (3, 88)):
+            hh.setSectionResizeMode(i, QHeaderView.Fixed)
+            hh.resizeSection(i, w)
         self.tbl_nodes.doubleClicked.connect(lambda *_: self._switch_node())
         split.addWidget(self.tbl_nodes)
         split.setStretchFactor(0, 0)
@@ -717,7 +906,7 @@ class MainWindow(QMainWindow):
         if not QSystemTrayIcon.isSystemTrayAvailable():
             return
         self._tray = QSystemTrayIcon(QIcon(icon_pixmap(64)), self)
-        self._tray.setToolTip("PigHoush Proxy")
+        self._tray.setToolTip("PigHoush Fly")
         menu = QMenu()
         act_show = QAction("显示窗口", self)
         act_show.triggered.connect(self._show)
@@ -826,7 +1015,7 @@ class MainWindow(QMainWindow):
         if self._tray:
             self.act_toggle.setText("停止内核" if running else "启动内核")
         ver = self.core.version() if running else ""
-        self.sub.setText("内核 mihomo · 按进程放行" + (f" · {ver}" if ver else ""))
+        self.sub.setText("mihomo 内核 · 按进程放行" + (f" · {ver}" if ver else ""))
 
     def _set_system_proxy(self):
         if not self.core.is_running():
@@ -855,8 +1044,11 @@ class MainWindow(QMainWindow):
         up = sum(int(c.get("upload") or 0) for c in conns)
         down = sum(int(c.get("download") or 0) for c in conns)
         self.lab_conn.setText(str(len(conns)))
-        self.lab_up.setText(self._rate(up - self._last_up))
-        self.lab_down.setText(self._rate(down - self._last_down))
+        d_up = max(0, up - self._last_up)
+        d_down = max(0, down - self._last_down)
+        self.lab_up.setText(self._rate(d_up))
+        self.lab_down.setText(self._rate(d_down))
+        self.graph.push(d_up, d_down)
         self._last_up, self._last_down = up, down
         self._sync_state()
 
@@ -895,7 +1087,7 @@ class MainWindow(QMainWindow):
             event.ignore()
             self.hide()
             if not self._quit_hinted:
-                self._tray.showMessage("PigHoush Proxy", "已缩到托盘，右键图标可退出")
+                self._tray.showMessage("PigHoush Fly", "已缩到托盘，右键图标可退出")
                 self._quit_hinted = True
             return
         super().closeEvent(event)

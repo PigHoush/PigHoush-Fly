@@ -1,6 +1,25 @@
-# PigHoush Proxy
+# PigHoush Fly
 
 自用轻量代理壳。**只做壳，不做内核** —— 内核是官方的 [mihomo](https://github.com/MetaCubeX/mihomo)（MIT），我们负责把订阅转成内核配置、按进程放行、托盘开关。
+
+原名 `PigHoush Proxy`，2026-12-09 改名 **Fly**（工程目录、界面、窗口标题、托盘一并改；内核、配置项、环境变量前缀 `PIGPROXY_*` 保持不变，老脚本还能用）。
+
+## 界面（对齐 `_PigHoush UI 基座`）
+
+深色基准照基座四件套的色板来，不自己另起一套：
+
+| 用途 | 色值 |
+|---|---|
+| 窗口底 | `#16181d` |
+| 卡片 | `#1f2229` / 边框 `#2e323c` |
+| 输入、按钮 | `#262a33` / 悬停边框 `#4E9BE8` |
+| 正文 / 次要 / 更暗 | `#e8eaef` / `#9aa1ad` / `#7a828e` |
+| 强调色 | `#4E9BE8` |
+| 上行曲线 | `#4ade80` |
+
+顶栏是基座那套：左侧品牌区（logo 42px + `PigHoush Fly` 主标题带强调色 + 副标题），右侧状态圆点与「运行中／已停止」。logo 取自基座品牌资产，深色皮肤用白版，`app\assets\logo.png` 是居中补成正方形的透明版，`app.ico` 供窗口与任务栏用。
+
+速率趋势曲线照基座 `monitor.js` 的画法：深底 `#1a1d23` + 三档淡网格 + 面积渐变（实到透）+ 2px 描边，滚动近 60 秒，右上角给当前 ↓/↑ 读数。**只画速率，不做 CPU/显存的系统监控**（用户明确不需要）。
 
 ## 为什么是这套
 
@@ -25,7 +44,7 @@ FlClash 那套壳是 16.7 万行 Dart + 2.3 万行 Rust，改皮成本远高于�
 ## 目录
 
 ```
-PigHoush Proxy\
+PigHoush Fly\
   config.json            端口/策略/白名单/订阅地址/TUN 开关（唯一配置入口）
   core\mihomo.exe        v1.19.34 内核（不随本工程版本走，单独可换）
   core\wintun.dll        TUN 驱动（0.14.1，启动时自动复制到 runtime\）
@@ -35,7 +54,8 @@ PigHoush Proxy\
   runtime\python\      自带 CPython 3.13.11 + PySide6-Essentials + PyYAML（不再引用别的工具的解释器）
   runtime\selftest.txt 最近一次 --selftest 的结果
   logs\core-YYYYMMDD.log 内核日志
-  app\                   cfg.py / core.py / winproxy.py / ui.py / main.pyw
+  app\                   cfg.py / core.py / winproxy.py / subs.py / nodes.py / ui.py / main.pyw
+  app\assets\            品牌 logo（logo.png 方形透明版 / logo-white.png / logo-dark.png / app.ico）
   start.bat              双击即起（未提权会自动请求管理员）
 ```
 
