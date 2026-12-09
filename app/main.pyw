@@ -1,4 +1,4 @@
-"""PigHoush Proxy 入口（无控制台窗口）。
+"""PigHoush Fly 入口（无控制台窗口，原名 PigHoush Proxy）。
 
 支持：
   --version   打印版本后退出
@@ -14,7 +14,7 @@ import cfg as C  # noqa: E402
 if __name__ == "__main__":
     args = [a.lower() for a in sys.argv[1:]]
     if "--version" in args:
-        print(f"PigHoush Proxy {C.VERSION}")
+        print(f"PigHoush Fly {C.VERSION}")
         sys.exit(0)
     if "--selftest" in args:
         import selftest  # noqa: E402
