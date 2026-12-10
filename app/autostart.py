@@ -103,9 +103,10 @@ def _schtasks(args, timeout=25):
     )
 
 
-def task_exists() -> bool:
+def task_exists(timeout=6):
+    """探测任务是否存在。超时给短值：窗口启动时会调一次，schtasks 卡住不能拖住界面。"""
     try:
-        return _schtasks(["/Query", "/TN", TASK_NAME]).returncode == 0
+        return _schtasks(["/Query", "/TN", TASK_NAME], timeout=timeout).returncode == 0
     except Exception:
         return False
 

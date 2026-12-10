@@ -92,6 +92,22 @@ def run() -> int:
 
     total += 1
     try:
+        import subs as S
+        ui_ = (S.meta(ROOT, c) or {}).get("userinfo") or {}
+        line = " · ".join(x for x in (S.traffic_line(ui_), S.expire_line(ui_)) if x)
+        ok += check("订阅流量与到期", line)
+    except Exception as e:                                   # noqa: BLE001
+        check("订阅流量与到期", "")
+        say(f"        读取失败：{e}")
+
+    try:
+        import autostart as A
+        say(f"[提示] 开机自启：{A.MODE_LABEL.get(A.mode(), '读取失败')}")
+    except Exception as e:                                   # noqa: BLE001
+        say(f"[提示] 开机自启：读取失败（{e}）")
+
+    total += 1
+    try:
         id_ = __import__("ctypes").windll.shell32.IsUserAnAdmin()
         ok += check("管理员权限（TUN 前提）", "已提权" if id_ else "")
     except Exception:                                        # noqa: BLE001

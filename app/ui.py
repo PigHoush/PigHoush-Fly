@@ -412,6 +412,7 @@ class MainWindow(QMainWindow):
         self._auto_upd_busy = False
         self._exit_busy = False
         self._exit_last = 0.0
+        self._ver_cache = ""
 
         self.theme = str(self.cfg.get("theme") or "dark")
         self.setWindowTitle("PigHoush Fly")
@@ -1053,16 +1054,19 @@ class MainWindow(QMainWindow):
             hdr.setSectionResizeMode(i, QHeaderView.Fixed)
             hdr.resizeSection(i, w)
 
-    def refresh_connections(self):
+    def refresh_connections(self, conns=None):
         if not self.core.is_running():
             self._conns = []
             self.tbl_conn.setRowCount(0)
             self.lab_conn_page.setText("内核未运行：连接列表要内核在线才能读。")
             return
-        try:
-            self._conns = self.core.connections() or []
-        except Exception:
-            self._conns = []
+        if conns is not None:
+            self._conns = conns
+        else:
+            try:
+                self._conns = self.core.connections() or []
+            except Exception:
+                self._conns = []
         self._fill_connections()
 
     def _fill_connections(self):
@@ -1658,6 +1662,7 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "启动失败", str(e))
         # 内核刚起来，清掉出口查询的节流，立刻查一次
         self._exit_last = 0.0
+        self._ver_cache = ""          # 内核（重）启动后版本号重新读一次
         self._sync_state()
         self._refresh_exit(force=True)
 
@@ -1678,7 +1683,15 @@ class MainWindow(QMainWindow):
         self.btn_toggle.setStyleSheet("")  # 让 objectName 样式生效
         if self._tray:
             self.act_toggle.setText("停止内核" if running else "启动内核")
-        ver = self.core.version() if running else ""
+        # /version 不必每秒查一次：状态切换或首次连上时读一次，之后走缓存
+        if not running:
+            self._ver_cache = ""
+        elif not getattr(self, "_ver_cache", ""):
+            try:
+                self._ver_cache = self.core.version()
+            except Exception:                                # noqa: BLE001
+                self._ver_cache = ""
+        ver = self._ver_cache if running else ""
         self.sub.setText("mihomo 内核 · 按进程放行" + (f" · {ver}" if ver else ""))
 
     def _set_system_proxy(self):
@@ -1728,22 +1741,24 @@ class MainWindow(QMainWindow):
             C.save(self.cfg)
             self.log("皮肤已切换为" + ("浅色" if self.theme == "light" else "深色"))
 
-    def _tick_conn_page(self):
+    def _tick_conn_page(self, conns=None):
         if not hasattr(self, "page_conn"):
             return
         if self.tabs.currentWidget() is not self.page_conn:
             return
         if not self.cb_conn_auto.isChecked():
             return
-        self.refresh_connections()
+        # 复用 _tick 刚拉到的那一份，别再单独请求一次 /connections
+        self.refresh_connections(conns)
 
     def _tick(self):
-        self._tick_conn_page()
         running = self.core.is_running()
         if not running:
+            self._tick_conn_page()
             self._sync_state()
             return
         conns = self.core.connections()
+        self._tick_conn_page(conns)
         up = sum(int(c.get("upload") or 0) for c in conns)
         down = sum(int(c.get("download") or 0) for c in conns)
         self.lab_conn.setText(str(len(conns)))
