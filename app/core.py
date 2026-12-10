@@ -31,7 +31,7 @@ def generate_config(cfg: dict, log=print):
     sub["redir-port"] = 0
     sub["tproxy-port"] = 0
     sub["allow-lan"] = False
-    sub["mode"] = "rule"
+    sub["mode"] = str(cfg.get("mode") or "rule")      # 沿用上次切的出站模式
     sub["log-level"] = "info"
     sub["external-controller"] = f"127.0.0.1:{cport}"
     sub["secret"] = str(cfg.get("secret") or "")
@@ -208,7 +208,8 @@ class Core:
                 except Exception:
                     pass
             time.sleep(0.3)
-        raise RuntimeError("内核启动超时（30s 内未装完 proXies）")
+        self.stop()               # 半启动的内核只会让界面误以为"运行中"，清掉更干净
+        raise RuntimeError("内核启动超时（30s 内未装完 proxies），已停止内核")
 
     def stop(self) -> None:
         proc = self.proc

@@ -571,8 +571,10 @@ class MainWindow(QMainWindow):
         self.cb_mode.addItem("规则（按订阅规则分流）", "rule")
         self.cb_mode.addItem("全局（全部走代理）", "global")
         self.cb_mode.addItem("直连（不走代理）", "direct")
-        self.cb_mode.setToolTip("切的是内核运行态（PATCH /configs 的 mode），不重启内核")
+        self.cb_mode.setToolTip("切的是内核运行态（PATCH /configs 的 mode），不重启内核；选择会记进 config.json")
         self.cb_mode.activated.connect(self._on_mode_changed)
+        _m = self.cb_mode.findData(str(self.cfg.get("mode") or "rule"))
+        self.cb_mode.setCurrentIndex(_m if _m >= 0 else 0)
         row3.addWidget(self.cb_mode)
         row3.addSpacing(14)
         row3.addWidget(QLabel("开机自启"))
@@ -1288,12 +1290,14 @@ class MainWindow(QMainWindow):
         try:
             got = self.core.set_mode(mode)
             self.log(f"出站模式已切为 {MODE_LABEL.get(got, got)}")
+            self.cfg["mode"] = str(got or mode or "rule")   # 记住，下次启动内核沿用
+            C.save(self.cfg)
         except Exception as e:
             self.log(f"[ERR] 切出站模式失败: {e}")
         self._sync_mode_combo()
 
     def _sync_mode_combo(self):
-        cur = self.core.get_mode() if self.core.is_running() else ""
+        cur = self.core.get_mode() if self.core.is_running() else str(self.cfg.get("mode") or "")
         if not cur:
             return
         idx = self.cb_mode.findData(cur)
@@ -1522,6 +1526,7 @@ class MainWindow(QMainWindow):
             return
         self.log(f"{group['name']} → {name}")
         self._load_nodes()
+        self._refresh_exit(force=True)     # 换了节点，出口 IP 立刻重查，别等 30 秒节流
 
     def _test_group(self, auto: bool = False):
         if not self.core.is_running():
@@ -1711,6 +1716,8 @@ class MainWindow(QMainWindow):
         try:
             got = self.core.set_mode(mode)
             self.log(f"出站模式已切为 {MODE_LABEL.get(got, got)}")
+            self.cfg["mode"] = str(got or mode or "rule")     # 记住，下次启动内核沿用
+            C.save(self.cfg)
         except Exception as e:
             self.log(f"[ERR] 切出站模式失败: {e}")
         self._sync_mode_combo()
