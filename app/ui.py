@@ -412,6 +412,8 @@ class MainWindow(QMainWindow):
         self._pool.setMaxThreadCount(8)
         self._log_lines = collections.deque(maxlen=3000)
         self._auto_upd_busy = False
+        self._auto_upd_fail_at = 0.0      # 上次自动更新失败的时间，失败后退避
+        self._toggle_at = 0.0             # 上次点启停的时间，防连点
         self._exit_busy = False
         self._exit_last = 0.0
         self._ver_cache = ""
@@ -943,6 +945,8 @@ class MainWindow(QMainWindow):
         url = str(self.cfg.get("subscription_url") or "")
         if not subs.looks_like_url(url):
             return
+        if self._auto_upd_fail_at and time.time() - self._auto_upd_fail_at < 600:
+            return                         # 刚失败过：10 分钟后再试，别每分钟刷一遍日志
         m = subs.meta(self.root, self.cfg)
         last = float(m.get("mtime") or 0)
         age = (time.time() - last) if last else 10 ** 9
@@ -962,7 +966,8 @@ class MainWindow(QMainWindow):
         if hasattr(self, "lab_upd"):
             self.lab_upd.setText("")
         if err or not got:
-            self.log(f"[ERR] 订阅自动更新失败：{err or '没有拿到内容'}")
+            self._auto_upd_fail_at = time.time()
+            self.log(f"[ERR] 订阅自动更新失败：{err or '没有拿到内容'}（10 分钟后再试）")
             return
         try:
             stats = subs.save(self.root, self.cfg, got["text"],
@@ -1009,13 +1014,36 @@ class MainWindow(QMainWindow):
             return
         try:
             text = pathlib.Path(path).read_text(encoding="utf-8", errors="ignore")
+            # 程序里若还留着旧订阅地址，定时自动更新会把刚导入的文件又盖回去
+            old_url = str(self.cfg.get("subscription_url") or "")
+            drop_url = False
+            if old_url:
+                ans = QMessageBox.question(
+                    self, "换成本地文件",
+                    "程序里还留着订阅地址，定时自动更新会把这份文件覆盖掉。\n\n"
+                    "要清掉那个地址吗？\n"
+                    "· 是：只认这份本地文件，自动更新停止\n"
+                    "· 否：保留地址，下次到点仍会用远程订阅覆盖",
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes,
+                )
+                drop_url = ans == QMessageBox.Yes
+            if drop_url:
+                self.cfg["subscription_url"] = ""
             stats = subs.save(self.root, self.cfg, text, url="")
+            if drop_url:                       # 换了来源，旧的流量/到期信息也不该再显示
+                mp = subs.meta_path(self.root, self.cfg)
+                try:
+                    mp.unlink()
+                except OSError:
+                    pass
         except Exception as e:
             self.log(f"[ERR] 导入失败: {e}")
             QMessageBox.critical(self, "导入失败", str(e))
             return
         C.save(self.cfg)
         self.log(f"已从文件导入：节点 {stats['proxies']} 个 / 组 {stats['groups']} 个")
+        if drop_url:
+            self.log("已清掉原订阅地址：自动更新不会再覆盖这份文件")
         self._sync_sub_label()
         self._load_nodes()
 
@@ -1735,6 +1763,10 @@ class MainWindow(QMainWindow):
 
     # ---------------- 动作 ----------------
     def _toggle_core(self):
+        now = time.time()
+        if now - self._toggle_at < 1.5:    # 启动要等内核起来，界面会僵一下；挡住连点的第二下
+            return
+        self._toggle_at = now
         if self.core.is_running():
             self.core.stop()
         else:
@@ -2014,14 +2046,22 @@ class MainWindow(QMainWindow):
             pos = 0
         if size == pos:
             return
+        MAX_CHUNK = 512 * 1024
+        if size - pos > MAX_CHUNK:         # 落后太多就只跟最近一段，别一口气灌满界面
+            pos = size - MAX_CHUNK
         try:
-            with p.open("r", encoding="utf-8", errors="ignore") as f:
+            with p.open("rb") as f:        # 二进制读：偏移与 stat 大小同单位，且能卡在整行上
                 f.seek(pos)
-                chunk = f.read()
-                self._follow_pos = f.tell()
+                raw = f.read(MAX_CHUNK + 1)
         except OSError as e:
             self.log(f"[ERR] 跟随内核日志失败：{e}")
             return
+        cut = raw.rfind(b"\n")
+        if cut < 0:                        # 只有半行：内核还在写，等换行再来取
+            return
+        raw = raw[: cut + 1]
+        self._follow_pos = pos + len(raw)
+        chunk = raw.decode("utf-8", errors="ignore")
         new = [ln for ln in chunk.splitlines() if ln.strip()]
         if not new:
             return
@@ -2066,10 +2106,13 @@ class MainWindow(QMainWindow):
         self.activateWindow()
 
     def _quit(self):
-        try:
-            self.timer.stop()          # 先停轮询，免得停内核期间还在拉 connections
-        except Exception:                                    # noqa: BLE001
-            pass
+        for name in ("timer", "upd_timer"):   # 轮询和自动更新都要停，否则退出瞬间还可能起后台任务
+            t = getattr(self, name, None)
+            try:
+                if t is not None:
+                    t.stop()
+            except Exception:                                # noqa: BLE001
+                pass
         if self.cfg.get("system_proxy_on_exit") == "restore":
             try:
                 winproxy.restore(self.root)
@@ -2078,6 +2121,12 @@ class MainWindow(QMainWindow):
         try:
             self.core.stop()
         except Exception:
+            pass
+        try:                           # 丢掉排队的后台任务，最多等 1.5 秒，别让退出被下载拖住
+            self._pool.clear()
+            if not self._pool.waitForDone(1500):
+                self.log("[WARN] 后台任务未及时结束，强制退出")
+        except Exception:                                    # noqa: BLE001
             pass
         QApplication.quit()
 

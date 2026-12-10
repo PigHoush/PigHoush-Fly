@@ -3,7 +3,7 @@ import json
 import os
 import pathlib
 
-VERSION = "0.6.3"  # 与 更新日志.md 顶部一致
+VERSION = "0.6.4"  # 与 更新日志.md 顶部一致
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CONFIG_PATH = ROOT / "config.json"
@@ -44,11 +44,50 @@ DEFAULTS = {
 }
 
 
+_TYPES = {
+    "port": int,
+    "controller_port": int,
+    "auto_update_hours": int,
+    "auto_test_min": int,
+    "tun": bool,
+    "log_follow": bool,
+    "theme": str,
+    "policy": str,
+    "run_at_login": str,
+    "system_proxy_on_exit": str,
+}
+
+_PORT_RANGE = {"port", "controller_port"}
+
+
+def _coerce(key: str, value):
+    """手改 config.json 写错类型时收敛回默认值，别让界面构造阶段直接崩。"""
+    caster = _TYPES.get(key)
+    if caster is None:
+        return value
+    if caster is bool:
+        if isinstance(value, bool):
+            return value
+        if isinstance(value, (int, float)):
+            return bool(value)
+        return str(value).strip().lower() in ("1", "true", "yes", "on")
+    if caster is int:
+        try:
+            num = int(value)
+        except (TypeError, ValueError):
+            return DEFAULTS.get(key)
+        if key in _PORT_RANGE and not (1 <= num <= 65535):
+            return DEFAULTS.get(key)
+        return num
+    return str(value)
+
+
 def load() -> dict:
     data = dict(DEFAULTS)
     if CONFIG_PATH.exists():
         try:
-            data.update(json.loads(CONFIG_PATH.read_text(encoding="utf-8")))
+            for k, v in json.loads(CONFIG_PATH.read_text(encoding="utf-8")).items():
+                data[k] = _coerce(k, v)
         except Exception:
             pass
     for env_key, field, caster in ENV_MAP:
