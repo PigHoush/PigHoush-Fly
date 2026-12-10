@@ -4,6 +4,7 @@
 不是配置文件，mihomo 吃不了，这里直接给明确报错，不做猜测式转换。
 """
 import base64
+import json
 import pathlib
 import time
 import urllib.error
@@ -24,16 +25,44 @@ def looks_like_url(text: str) -> bool:
     return t.lower().startswith(("http://", "https://"))
 
 
-def download(url: str, timeout: int = 40) -> str:
-    """下载订阅原文。
+def parse_userinfo(raw: str) -> dict:
+    """解析响应头 subscription-userinfo（机场惯例，字节 + Unix 秒）。
+
+    形如 `upload=1234; download=5678; total=100000000; expire=1735689600`。
+    值不保证齐全，缺哪个就不返回哪个键；解析不了的值直接跳过。
+    """
+    out = {}
+    if not raw:
+        return out
+    for part in str(raw).split(";"):
+        if "=" not in part:
+            continue
+        key, val = part.split("=", 1)
+        key = key.strip().lower()
+        if key not in ("upload", "download", "total", "expire"):
+            continue
+        try:
+            num = int(float(val.strip()))
+        except Exception:
+            continue
+        if num >= 0:
+            out[key] = num
+    return out
+
+
+def download_full(url: str, timeout: int = 40) -> dict:
+    """下载订阅原文，并把响应头里的流量信息一起带回来。
 
     默认走系统代理（urllib 在 Windows 会读注册表里的代理设置），
     所以 FlClash 的系统代理开着时，墙外的订阅地址也能拿到。
+
+    返回 {"text": 原文, "userinfo": {upload/download/total/expire} 或 {}}
     """
     url = (url or "").strip()
     if not looks_like_url(url):
         raise SubsError("订阅地址要以 http:// 或 https:// 开头")
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "*/*"})
+    userinfo = {}
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read()
@@ -41,6 +70,11 @@ def download(url: str, timeout: int = 40) -> str:
             ctype = resp.headers.get("Content-Type") or ""
             if "charset=" in ctype:
                 charset = ctype.split("charset=")[-1].split(";")[0].strip() or "utf-8"
+            userinfo = parse_userinfo(
+                resp.headers.get("subscription-userinfo")
+                or resp.headers.get("Subscription-Userinfo")
+                or ""
+            )
     except urllib.error.HTTPError as e:
         raise SubsError(f"下载失败：HTTP {e.code} {e.reason}") from e
     except urllib.error.URLError as e:
@@ -50,9 +84,15 @@ def download(url: str, timeout: int = 40) -> str:
     if not raw:
         raise SubsError("下载到的内容为空")
     try:
-        return raw.decode(charset, "ignore")
+        text = raw.decode(charset, "ignore")
     except LookupError:
-        return raw.decode("utf-8", "ignore")
+        text = raw.decode("utf-8", "ignore")
+    return {"text": text, "userinfo": userinfo}
+
+
+def download(url: str, timeout: int = 40) -> str:
+    """只要原文的老接口，内部走 download_full。"""
+    return download_full(url, timeout)["text"]
 
 
 def parse(text: str) -> dict:
@@ -88,8 +128,20 @@ def parse(text: str) -> dict:
     }
 
 
-def save(root, cfg: dict, text: str, url: str = "", label: str = "") -> dict:
-    """落盘到 profiles/subscription.yaml 并回写 config.json 的记录字段。"""
+def meta_path(root, cfg: dict) -> pathlib.Path:
+    """订阅的附加信息（流量/到期）另存一个小 json，不污染订阅原文。"""
+    root = pathlib.Path(root)
+    target = root / str(cfg.get("subscription_file", "profiles/subscription.yaml"))
+    return target.parent / "subscription.meta.json"
+
+
+def save(root, cfg: dict, text: str, url: str = "", label: str = "",
+         userinfo: dict | None = None) -> dict:
+    """落盘到 profiles/subscription.yaml 并回写 config.json 的记录字段。
+
+    userinfo 传 dict 时覆盖 subscription.meta.json；传 None 时保留旧值
+    （本地文件导入没有响应头，不该把已有的流量信息抹掉）。
+    """
     stats = parse(text)
     root = pathlib.Path(root)
     target = root / str(cfg.get("subscription_file", "profiles/subscription.yaml"))
@@ -103,6 +155,17 @@ def save(root, cfg: dict, text: str, url: str = "", label: str = "") -> dict:
         cfg["subscription_label"] = label
     stats["path"] = str(target)
     stats["mtime"] = target.stat().st_mtime
+    if isinstance(userinfo, dict):
+        mp = meta_path(root, cfg)
+        try:
+            mp.write_text(
+                json.dumps({"userinfo": userinfo, "updated_at": stats["mtime"]},
+                           ensure_ascii=False, indent=2),
+                encoding="utf-8",
+            )
+            stats["userinfo"] = userinfo
+        except Exception:
+            pass
     return stats
 
 
@@ -115,7 +178,18 @@ def meta(root, cfg: dict) -> dict:
         "url": str(cfg.get("subscription_url") or ""),
         "label": str(cfg.get("subscription_label") or ""),
         "exists": target.exists(),
+        "userinfo": {},
     }
+    mp = meta_path(root, cfg)
+    if mp.exists():
+        try:
+            extra = json.loads(mp.read_text(encoding="utf-8"))
+            if isinstance(extra.get("userinfo"), dict):
+                out["userinfo"] = extra["userinfo"]
+            if extra.get("updated_at"):
+                out["userinfo_updated_at"] = float(extra["updated_at"])
+        except Exception:
+            pass
     if target.exists():
         out["mtime"] = target.stat().st_mtime
         try:
@@ -125,9 +199,49 @@ def meta(root, cfg: dict) -> dict:
     return out
 
 
-def fmt_size(n: int) -> str:
+def fmt_size(n) -> str:
+    try:
+        n = float(n)
+    except Exception:
+        return "—"
     if n < 1024:
-        return f"{n} B"
+        return f"{int(n)} B"
     if n < 1024 * 1024:
         return f"{n / 1024:.1f} KB"
-    return f"{n / 1024 / 1024:.2f} MB"
+    if n < 1024 ** 3:
+        return f"{n / 1024 / 1024:.2f} MB"
+    if n < 1024 ** 4:
+        return f"{n / 1024 ** 3:.2f} GB"
+    return f"{n / 1024 ** 4:.2f} TB"
+
+
+def traffic_line(userinfo: dict) -> str:
+    """把 userinfo 折成一行给人看的文字；没有数据返回空串。"""
+    if not userinfo:
+        return ""
+    up = int(userinfo.get("upload") or 0)
+    dn = int(userinfo.get("download") or 0)
+    total = int(userinfo.get("total") or 0)
+    used = up + dn
+    if total <= 0:
+        return f"流量：已用 {fmt_size(used)}（机场未给出总量）"
+    left = max(0, total - used)
+    pct = min(100.0, used / total * 100) if total else 0.0
+    return (
+        f"流量：已用 {fmt_size(used)} / {fmt_size(total)}"
+        f"（剩 {fmt_size(left)}，{pct:.1f}%）"
+    )
+
+
+def expire_line(userinfo: dict) -> str:
+    """到期时间；expire 是 Unix 秒，0 或不合法返回空串。"""
+    if not userinfo:
+        return ""
+    exp = int(userinfo.get("expire") or 0)
+    if exp <= 0:
+        return ""
+    when = time.strftime("%Y-%m-%d", time.localtime(exp))
+    days = int((exp - time.time()) // 86400)
+    if days < 0:
+        return f"到期：{when}（已过期 {-days} 天）"
+    return f"到期：{when}（剩 {days} 天）"

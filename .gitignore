@@ -12,3 +12,4 @@ _preview/
 # 本地临时备份与预览图，不入库
 backups/
 _upstream/
+*.bak-*
