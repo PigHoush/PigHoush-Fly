@@ -414,6 +414,10 @@ class MainWindow(QMainWindow):
         self._auto_upd_busy = False
         self._auto_upd_fail_at = 0.0      # 上次自动更新失败的时间，失败后退避
         self._toggle_at = 0.0             # 上次点启停的时间，防连点
+        self._delay_total = 0             # 本轮测速的节点总数
+        self._manual_busy = False         # 手动导入/更新订阅是否在下载
+        self._manual_url = ""
+        self._manual_sig = None
         self._exit_busy = False
         self._exit_last = 0.0
         self._ver_cache = ""
@@ -735,19 +739,19 @@ class MainWindow(QMainWindow):
         btn_paste = QPushButton("从剪贴板粘贴")
         btn_paste.clicked.connect(self._paste_clipboard)
         row.addWidget(btn_paste)
-        btn_import = QPushButton("导入并启用")
-        btn_import.setObjectName("primary")
-        btn_import.clicked.connect(self._import_subscription)
-        row.addWidget(btn_import)
+        self.btn_import = QPushButton("导入并启用")
+        self.btn_import.setObjectName("primary")
+        self.btn_import.clicked.connect(self._import_subscription)
+        row.addWidget(self.btn_import)
         card.layout_.addLayout(row)
 
         row2 = QHBoxLayout()
         btn_copy = QPushButton("复制当前地址")
         btn_copy.clicked.connect(self._copy_url)
         row2.addWidget(btn_copy)
-        btn_update = QPushButton("更新订阅")
-        btn_update.clicked.connect(self._update_subscription)
-        row2.addWidget(btn_update)
+        self.btn_update = QPushButton("更新订阅")
+        self.btn_update.clicked.connect(self._update_subscription)
+        row2.addWidget(self.btn_update)
         btn_file = QPushButton("从本地文件导入")
         btn_file.clicked.connect(self._import_file)
         row2.addWidget(btn_file)
@@ -888,12 +892,34 @@ class MainWindow(QMainWindow):
         if not subs.looks_like_url(url):
             QMessageBox.warning(self, "地址不对", "订阅地址要以 http:// 或 https:// 开头。")
             return
-        self.log("开始下载订阅…")
-        try:
-            got = subs.download_full(url)
-        except subs.SubsError as e:
-            self.log(f"[ERR] {e}")
-            QMessageBox.critical(self, "下载失败", str(e))
+        if self._manual_busy or self._auto_upd_busy:
+            self.log("已经有一个订阅下载在进行，等它结束再点")
+            return
+        self._manual_busy = True
+        self._manual_url = url
+        for btn in (getattr(self, "btn_import", None), getattr(self, "btn_update", None)):
+            if btn is not None:
+                btn.setEnabled(False)
+        self.log(f"开始下载订阅（后台）：{self._mask_url(url)}")
+        sig = _AutoUpdateSignals(self)
+        sig.done.connect(self._on_manual_sub_done)
+        self._manual_sig = sig           # 保引用，别被 GC 掉
+        self._pool.start(_AutoUpdateTask(url, sig))
+
+    def _on_manual_sub_done(self, got, err):
+        """手动导入/更新的后台结果，回到 UI 线程再落盘。"""
+        self._manual_busy = False
+        for btn in (getattr(self, "btn_import", None), getattr(self, "btn_update", None)):
+            try:
+                if btn is not None:
+                    btn.setEnabled(True)
+            except RuntimeError:           # 退出过程中控件已销毁
+                pass
+        url = self._manual_url or ""
+        self._manual_url = ""
+        if err or not got:
+            self.log(f"[ERR] 下载失败：{err or '没有拿到内容'}")
+            QMessageBox.critical(self, "下载失败", err or "没有拿到内容")
             return
         try:
             stats = subs.save(self.root, self.cfg, got["text"], url=url,
@@ -1511,6 +1537,7 @@ class MainWindow(QMainWindow):
         self.btn_test.setEnabled(False)
         self.btn_test.setText(f"测速中… 0/{len(names)}")
         self._pending_delays = len(names)
+        self._delay_total = len(names)          # 按钮上的进度分母，切组也不跟着乱跳
         self._auto_test_last = time.time()      # 手动测速也重置定时器的计时
         self._speed_sig = _DelaySignals(self)
         self._speed_sig.one.connect(self._on_delay)
@@ -1533,7 +1560,7 @@ class MainWindow(QMainWindow):
 
     def _on_delay_done(self):
         self._pending_delays = max(0, self._pending_delays - 1)
-        total = self.tbl_nodes.rowCount()
+        total = int(getattr(self, "_delay_total", 0) or 0) or self.tbl_nodes.rowCount()
         self.btn_test.setText(f"测速中… {total - self._pending_delays}/{total}")
         if self._pending_delays == 0:
             self.btn_test.setEnabled(True)
@@ -1779,6 +1806,7 @@ class MainWindow(QMainWindow):
         except Exception as e:
             self.log(f"[ERR] {e}")
             QMessageBox.critical(self, "启动失败", str(e))
+        self._clear_reload_pending()      # 启动就是按新配置重新生成，不必再提示重载
         # 内核刚起来，清掉出口查询的节流，立刻查一次
         self._exit_last = 0.0
         self._ver_cache = ""          # 内核（重）启动后版本号重新读一次
@@ -1806,6 +1834,8 @@ class MainWindow(QMainWindow):
         # /version 不必每秒查一次：状态切换或首次连上时读一次，之后走缓存
         if not running:
             self._ver_cache = ""
+            if self._reload_pending:      # 内核没跑，「点重载生效」的提示没有意义
+                self._clear_reload_pending()
         elif not getattr(self, "_ver_cache", ""):
             try:
                 self._ver_cache = self.core.version()
@@ -1830,6 +1860,24 @@ class MainWindow(QMainWindow):
         self.log("系统代理已设为 127.0.0.1:%s" % self.cfg["port"])
 
     def _restore_system_proxy(self):
+        p = self.root / "runtime" / "system_proxy_backup.json"
+        if not p.exists():
+            st = winproxy.read()
+            on = int(st.get("ProxyEnable") or 0)
+            cur = str(st.get("ProxyServer") or "")
+            if not on:
+                self.log("系统代理当前是关着的，没有可还原的设置")
+                return
+            ok = QMessageBox.question(
+                self, "没有备份可还原",
+                f"本程序没改过系统代理，但系统代理现在是开着的（{cur}）。\n"
+                "这多半来自 FlClash 等其它软件。\n\n要先把它关掉吗？",
+            )
+            if ok != QMessageBox.Yes:
+                return
+            winproxy.disable()
+            self.log("已关闭系统代理（原本由其它软件设置）")
+            return
         self.log(winproxy.restore(self.root))
 
     def _toggle_theme(self):
@@ -1956,11 +2004,19 @@ class MainWindow(QMainWindow):
             self.log("今天还没有内核日志（内核还没启动过？）")
             return
         try:
-            text = p.read_text(encoding="utf-8", errors="ignore")
+            size = p.stat().st_size
+            with p.open("rb") as f:        # 只读尾部：一天的 debug 日志可能几十上百 MB
+                if size > 256 * 1024:
+                    f.seek(size - 256 * 1024)
+                raw = f.read()
         except Exception as e:
             self.log(f"[ERR] 读内核日志失败：{e}")
             return
+        text = raw.decode("utf-8", errors="ignore")
         lines = text.splitlines()[-200:]
+        if size > 256 * 1024 and lines:
+            lines = lines[1:]              # 首行是从中间切进去的，丢掉
+            self.log(f"内核日志 {size / 1048576:.1f} MB，只读尾部 256 KB")
         if not lines:
             self.log("内核日志是空的")
             return

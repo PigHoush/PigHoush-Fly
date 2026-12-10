@@ -58,8 +58,9 @@ def disable() -> None:
 def restore(root: pathlib.Path) -> str:
     p = root / "runtime" / "system_proxy_backup.json"
     if not p.exists():
-        disable()
-        return "无备份，已关闭系统代理"
+        # 没有备份 = 本程序从没改过系统代理。此时不能去 disable()：
+        # 那会把 FlClash 等其它软件设的系统代理一并关掉，退出后直接断网。
+        return "没有备份：本程序没改过系统代理，保持原样"
     cfg = json.loads(p.read_text(encoding="utf-8"))
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, KEY, 0, winreg.KEY_SET_VALUE) as k:
         winreg.SetValueEx(k, "ProxyEnable", 0, winreg.REG_DWORD, int(cfg.get("ProxyEnable") or 0))
