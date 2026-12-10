@@ -76,7 +76,9 @@ QSS 用 `string.Template` 从 `_PALETTES` 生成两套，所有颜色只在一�
 
 ## 托盘
 
-关窗口不退出，缩到托盘（首次会提示一句）。右键菜单按顺序：显示窗口 / 当前节点（只读）/ 启动·停止内核 / 出站模式（子菜单，带勾选）/ 系统代理开关 / 打开配置目录 / 打开日志目录 / 退出。菜单每次展开前才刷新状态（`aboutToShow`），不为托盘单独轮询。
+关窗口不退出，缩到托盘（首次会提示一句）。右键菜单按顺序：显示窗口 / 当前节点（只读）/ 启动·停止内核 / 出站模式（子菜单，带勾选）/ 系统代理开关 / 打开程序目录 / 打开日志目录 / 退出。菜单每次展开前才刷新状态（`aboutToShow`），不为托盘单独轮询。
+
+鼠标悬停在托盘图标上会显示「运行状态 · 当前节点 · 订阅剩余流量」，不开窗口就能看一眼。
 
 ## 为什么是这套
 
@@ -112,6 +114,7 @@ PigHoush Fly\
   runtime\python\      自带 CPython 3.13.11 + PySide6-Essentials + PyYAML（不再引用别的工具的解释器）
   runtime\selftest.txt 最近一次 --selftest 的结果
   logs\core-YYYYMMDD.log 内核日志
+  logs\app-YYYYMMDD.log  程序自身的未捕获异常（pythonw 没有 stderr，靠它留痕）
   app\                   cfg.py / core.py / winproxy.py / subs.py / nodes.py / ui.py / main.pyw
   app\assets\            品牌 logo（logo.png 方形透明版 / logo-white.png / logo-dark.png / app.ico）
   start.bat              双击即起（未提权会自动请求管理员）

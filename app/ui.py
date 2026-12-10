@@ -8,6 +8,7 @@ import pathlib
 import subprocess
 import sys
 import time
+import traceback
 import urllib.request
 
 from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal
@@ -1583,8 +1584,8 @@ class MainWindow(QMainWindow):
         menu.addAction(self.act_sysproxy)
 
         menu.addSeparator()
-        act_open_cfg = QAction("打开配置目录", self)
-        act_open_cfg.triggered.connect(lambda: self._open_dir(self.root / "profiles"))
+        act_open_cfg = QAction("打开程序目录", self)
+        act_open_cfg.triggered.connect(lambda: self._open_dir(self.root))
         menu.addAction(act_open_cfg)
         act_open_logs = QAction("打开日志目录", self)
         act_open_logs.triggered.connect(lambda: self._open_dir(self.root / "logs"))
@@ -1631,6 +1632,21 @@ class MainWindow(QMainWindow):
             pointed = False
         self.act_sysproxy.setChecked(pointed)
         self.act_sysproxy.setText("系统代理：已指向本程序" if pointed else "设为系统代理")
+
+        # 托盘提示：悬停就能看剩余流量和当前节点，不用开窗口
+        try:
+            info = (subs.meta(self.root, self.cfg) or {}).get("userinfo") or {}
+            total = int(info.get("total") or 0)
+            left = ""
+            if total > 0:
+                used = int(info.get("upload") or 0) + int(info.get("download") or 0)
+                left = f" · 剩 {subs.fmt_size(max(0, total - used))}"
+            self._tray.setToolTip(
+                "PigHoush Fly" + ("（运行中）" if running else "")
+                + (f" · {node}" if node else "") + left
+            )
+        except Exception:                                  # noqa: BLE001
+            self._tray.setToolTip("PigHoush Fly")
 
     def _set_mode_from_tray(self, mode: str):
         if not self.core.is_running():
@@ -1863,9 +1879,19 @@ class MainWindow(QMainWindow):
     def log(self, text: str):
         line = f"[{time.strftime('%H:%M:%S')}] {text}"
         self._log_lines.append(line)
+        if self._log_pass(line):
+            self._append_log(line)
+
+    def _append_log(self, text: str):
+        """追加一行；只有滚动条原本就在底部才跟着滚，用户往上翻历史时不抢。"""
         box = getattr(self, "logbox", None)
-        if box is not None and self._log_pass(line):
-            box.appendPlainText(line)
+        if box is None:
+            return
+        sb = box.verticalScrollBar()
+        at_bottom = sb.value() >= sb.maximum() - 4
+        pos = sb.value()
+        box.appendPlainText(text)
+        sb.setValue(sb.maximum() if at_bottom else pos)
 
     def _log_pass(self, line: str) -> bool:
         """过滤规则：关键字包含 + 可选的「只看规则命中」。"""
@@ -1884,6 +1910,7 @@ class MainWindow(QMainWindow):
         for line in self._log_lines:
             if self._log_pass(line):
                 box.appendPlainText(line)
+        box.verticalScrollBar().setValue(box.verticalScrollBar().maximum())
 
     def _clear_log(self, *_):
         self._log_lines.clear()
@@ -1999,11 +2026,9 @@ class MainWindow(QMainWindow):
         if not new:
             return
         self._log_lines.extend(new)
-        box = getattr(self, "logbox", None)
-        if box is not None:
-            for ln in new:
-                if self._log_pass(ln):
-                    box.appendPlainText(ln)
+        for ln in new:
+            if self._log_pass(ln):
+                self._append_log(ln)
 
     def _save_auto_test(self, *_):
         val = int(self.cb_auto_test.currentData() or 0)
@@ -2041,6 +2066,10 @@ class MainWindow(QMainWindow):
         self.activateWindow()
 
     def _quit(self):
+        try:
+            self.timer.stop()          # 先停轮询，免得停内核期间还在拉 connections
+        except Exception:                                    # noqa: BLE001
+            pass
         if self.cfg.get("system_proxy_on_exit") == "restore":
             try:
                 winproxy.restore(self.root)
@@ -2063,10 +2092,29 @@ class MainWindow(QMainWindow):
         super().closeEvent(event)
 
 
+def _install_crash_log(root) -> None:
+    """pythonw 没有 stderr：未捕获异常写进 logs\\app-*.log，别无声消失。"""
+    logdir = pathlib.Path(root) / "logs"
+
+    def hook(exc_type, exc, tb):
+        try:
+            logdir.mkdir(parents=True, exist_ok=True)
+            path = logdir / f"app-{time.strftime('%Y%m%d')}.log"
+            with path.open("a", encoding="utf-8") as f:
+                f.write(f"\n===== {time.strftime('%Y-%m-%d %H:%M:%S')} =====\n")
+                f.write("".join(traceback.format_exception(exc_type, exc, tb)))
+        except Exception:                                    # noqa: BLE001
+            pass
+        sys.__excepthook__(exc_type, exc, tb)
+
+    sys.excepthook = hook
+
+
 def main() -> int:
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     _c = C.load()
+    _install_crash_log(C.ROOT)
     app.setStyleSheet(style_for(str(_c.get("theme") or "dark")))
     w = MainWindow()
     w.show()
