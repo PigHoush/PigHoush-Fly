@@ -3,6 +3,7 @@ import collections
 import datetime
 import csv
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -413,6 +414,11 @@ class MainWindow(QMainWindow):
         self._exit_busy = False
         self._exit_last = 0.0
         self._ver_cache = ""
+        self._reload_pending = False      # 订阅换了但内核还没重载
+        self._follow_pos = 0              # 内核日志跟随的字节偏移
+        self._follow_path = ""
+        self._follow_reset = True
+        self._auto_test_last = time.time()
 
         self.theme = str(self.cfg.get("theme") or "dark")
         self.setWindowTitle("PigHoush Fly")
@@ -639,6 +645,12 @@ class MainWindow(QMainWindow):
         self.btn_exit.clicked.connect(lambda: self._refresh_exit(force=True))
         exrow.addWidget(self.btn_exit)
         st.layout_.addLayout(exrow)
+
+        # 订阅被后台换掉、但内核还在跑旧配置时亮起来
+        self.lab_reload = QLabel("")
+        self.lab_reload.setStyleSheet("color:#d99b2b;")
+        self.lab_reload.setVisible(False)
+        st.layout_.addWidget(self.lab_reload)
         outer.addWidget(st)
 
         # 日志（可过滤；「读内核日志」把当天 core-*.log 的尾部拉进来一起过滤）
@@ -656,6 +668,16 @@ class MainWindow(QMainWindow):
         self.cb_log_match.setToolTip("只保留带 match 的行：内核日志里每条规则的命中记录")
         self.cb_log_match.stateChanged.connect(self._redraw_log)
         loghead.addWidget(self.cb_log_match)
+        self.cb_log_follow = QCheckBox("跟随内核日志")
+        self.cb_log_follow.setToolTip(
+            "勾上后每 2 秒把 logs\\core-今天.log 的新增行追加到下面，过滤照样生效。\n"
+            "只在概览页可见时跑；关了内核也不写。"
+        )
+        self.cb_log_follow.blockSignals(True)
+        self.cb_log_follow.setChecked(bool(self.cfg.get("log_follow")))
+        self.cb_log_follow.blockSignals(False)
+        self.cb_log_follow.toggled.connect(self._save_log_follow)
+        loghead.addWidget(self.cb_log_follow)
         self.btn_klog = QPushButton("读内核日志")
         self.btn_klog.setObjectName("ghost")
         self.btn_klog.clicked.connect(self._tail_kernel_log)
@@ -673,9 +695,11 @@ class MainWindow(QMainWindow):
         logcard.layout_.addWidget(self.logbox)
         outer.addWidget(logcard)
 
+        self.page_overview = page_overview
         self.tabs.addTab(page_overview, "概览")
         self.tabs.addTab(self._build_subs_page(), "订阅")
-        self.tabs.addTab(self._build_nodes_page(), "节点")
+        self.page_nodes = self._build_nodes_page()
+        self.tabs.addTab(self.page_nodes, "节点")
         self.page_conn = self._build_connections_page()
         self.tabs.addTab(self.page_conn, "连接")
 
@@ -947,8 +971,32 @@ class MainWindow(QMainWindow):
             return
         self.log(f"订阅已自动更新：节点 {stats['proxies']} 个 / 组 {stats['groups']} 个")
         self._sync_sub_label()
+        note = f"节点 {stats['proxies']} 个 / 组 {stats['groups']} 个"
         if self.core.is_running():
-            self.log("自动更新只换了订阅文件；要内核生效点「重载规则」")
+            self._mark_reload_pending(note)
+        else:
+            self.log("自动更新只换了订阅文件；内核没跑，下次启动自然用新的")
+        self._load_nodes()
+
+    def _mark_reload_pending(self, note: str = ""):
+        """订阅被后台换了、内核还跑旧配置：亮提示 + 托盘气泡，等用户点重载。"""
+        self._reload_pending = True
+        if hasattr(self, "lab_reload"):
+            self.lab_reload.setText(f"订阅已自动更新（{note}），点「重载规则」生效")
+            self.lab_reload.setVisible(True)
+        if self._tray:
+            self._tray.showMessage(
+                "订阅已自动更新",
+                (note + "；点「重载规则」生效") if note else "点「重载规则」生效",
+                6000,
+            )
+        self.log("自动更新只换了订阅文件；要内核生效点「重载规则」")
+
+    def _clear_reload_pending(self):
+        self._reload_pending = False
+        if hasattr(self, "lab_reload"):
+            self.lab_reload.setVisible(False)
+            self.lab_reload.setText("")
 
     def _import_file(self):
         from PySide6.QtWidgets import QFileDialog
@@ -1242,8 +1290,21 @@ class MainWindow(QMainWindow):
         bar.addWidget(self.cb_hide_info)
 
         self.btn_test = QPushButton("测速整组")
-        self.btn_test.clicked.connect(self._test_group)
+        self.btn_test.clicked.connect(lambda *_: self._test_group())
         bar.addWidget(self.btn_test)
+
+        self.cb_auto_test = QComboBox()
+        for label, val in (("不定时测速", 0), ("每 5 分钟", 5), ("每 15 分钟", 15), ("每 30 分钟", 30)):
+            self.cb_auto_test.addItem(label, val)
+        self.cb_auto_test.setToolTip(
+            "停在节点页且内核在跑时，按间隔自动整组测速。\n"
+            "只在节点页可见时触发，不占后台资源；手动测速进行中不会重入。"
+        )
+        _atm = int(self.cfg.get("auto_test_min") or 0)
+        _i = self.cb_auto_test.findData(_atm)
+        self.cb_auto_test.setCurrentIndex(_i if _i >= 0 else 0)
+        self.cb_auto_test.activated.connect(self._save_auto_test)
+        bar.addWidget(self.cb_auto_test)
 
         btn_reload_nodes = QPushButton("刷新节点")
         btn_reload_nodes.clicked.connect(self._load_nodes)
@@ -1407,9 +1468,10 @@ class MainWindow(QMainWindow):
         self.log(f"{group['name']} → {name}")
         self._load_nodes()
 
-    def _test_group(self):
+    def _test_group(self, auto: bool = False):
         if not self.core.is_running():
-            QMessageBox.warning(self, "内核没运行", "测速需要先启动内核。")
+            if not auto:
+                QMessageBox.warning(self, "内核没运行", "测速需要先启动内核。")
             return
         group = self._selected_group()
         if not group:
@@ -1420,6 +1482,7 @@ class MainWindow(QMainWindow):
         self.btn_test.setEnabled(False)
         self.btn_test.setText(f"测速中… 0/{len(names)}")
         self._pending_delays = len(names)
+        self._auto_test_last = time.time()      # 手动测速也重置定时器的计时
         self._speed_sig = _DelaySignals(self)
         self._speed_sig.one.connect(self._on_delay)
         self._speed_sig.done.connect(self._on_delay_done)
@@ -1518,6 +1581,14 @@ class MainWindow(QMainWindow):
         self.act_sysproxy.setCheckable(True)
         self.act_sysproxy.triggered.connect(self._toggle_sysproxy_from_tray)
         menu.addAction(self.act_sysproxy)
+
+        menu.addSeparator()
+        act_open_cfg = QAction("打开配置目录", self)
+        act_open_cfg.triggered.connect(lambda: self._open_dir(self.root / "profiles"))
+        menu.addAction(act_open_cfg)
+        act_open_logs = QAction("打开日志目录", self)
+        act_open_logs.triggered.connect(lambda: self._open_dir(self.root / "logs"))
+        menu.addAction(act_open_logs)
 
         menu.addSeparator()
         act_quit = QAction("退出", self)
@@ -1670,6 +1741,7 @@ class MainWindow(QMainWindow):
         try:
             self.core.reload()
             self.log(f"规则条数 {len(self.core.rules)}")
+            self._clear_reload_pending()
         except Exception as e:
             self.log(f"[ERR] 重载失败: {e}")
 
@@ -1752,6 +1824,10 @@ class MainWindow(QMainWindow):
         self.refresh_connections(conns)
 
     def _tick(self):
+        # 跟随日志不依赖内核状态（内核刚停时还有尾部行要收），放最前面
+        self._follow_cnt = getattr(self, "_follow_cnt", 0) + 1
+        if self._follow_cnt % 2 == 0:
+            self._tick_follow()
         running = self.core.is_running()
         if not running:
             self._tick_conn_page()
@@ -1770,6 +1846,7 @@ class MainWindow(QMainWindow):
         self._last_up, self._last_down = up, down
         self._refresh_exit()
         self._sync_state()
+        self._auto_test_tick()
         self._mode_cnt = getattr(self, "_mode_cnt", 0) + 1
         if self._mode_cnt % 5 == 0:
             self._sync_mode_combo()
@@ -1869,6 +1946,94 @@ class MainWindow(QMainWindow):
         self.lab_exit.setText(
             f"出口：{node or '—'} · {ip}" + (f"（{place}）" if place else "")
         )
+
+    # ---------------- 跟随内核日志 / 定时测速 ----------------
+    def _kernel_log_path(self) -> pathlib.Path:
+        return self.root / "logs" / f"core-{time.strftime('%Y%m%d')}.log"
+
+    def _save_log_follow(self, on: bool):
+        self.cfg["log_follow"] = bool(on)
+        C.save(self.cfg)
+        self._follow_reset = True      # 重新对接：从文件末尾开始，不补历史
+        self.log("日志跟随内核日志：" + ("开" if on else "关"))
+
+    def _tick_follow(self):
+        if not getattr(self, "cb_log_follow", None) or not self.cb_log_follow.isChecked():
+            return
+        if self.tabs.currentWidget() is not getattr(self, "page_overview", None):
+            return
+        self._follow_once()
+
+    def _follow_once(self):
+        """把内核日志自 _follow_pos 之后的增量追加进日志框（过滤照样生效）。"""
+        p = self._kernel_log_path()
+        if not p.exists():
+            return
+        key = str(p)
+        if getattr(self, "_follow_path", "") != key:
+            self._follow_path = key
+            self._follow_pos = 0
+            self._follow_reset = True      # 换天/首次：不灌历史，只跟新行
+        try:
+            size = p.stat().st_size
+        except OSError:
+            return
+        pos = int(getattr(self, "_follow_pos", 0) or 0)
+        if getattr(self, "_follow_reset", False):
+            self._follow_pos = size
+            self._follow_reset = False
+            return
+        if size < pos:                     # 文件被截断或重建
+            pos = 0
+        if size == pos:
+            return
+        try:
+            with p.open("r", encoding="utf-8", errors="ignore") as f:
+                f.seek(pos)
+                chunk = f.read()
+                self._follow_pos = f.tell()
+        except OSError as e:
+            self.log(f"[ERR] 跟随内核日志失败：{e}")
+            return
+        new = [ln for ln in chunk.splitlines() if ln.strip()]
+        if not new:
+            return
+        self._log_lines.extend(new)
+        box = getattr(self, "logbox", None)
+        if box is not None:
+            for ln in new:
+                if self._log_pass(ln):
+                    box.appendPlainText(ln)
+
+    def _save_auto_test(self, *_):
+        val = int(self.cb_auto_test.currentData() or 0)
+        self.cfg["auto_test_min"] = val
+        C.save(self.cfg)
+        self._auto_test_last = time.time()
+        self.log("节点定时测速：" + (f"每 {val} 分钟" if val else "关闭"))
+
+    def _auto_test_tick(self):
+        mins = int(self.cfg.get("auto_test_min") or 0)
+        if mins <= 0 or not hasattr(self, "cb_auto_test"):
+            return
+        if self.tabs.currentWidget() is not getattr(self, "page_nodes", None):
+            return
+        if not self.core.is_running() or getattr(self, "_pending_delays", 0) > 0:
+            return
+        now = time.time()
+        if now - getattr(self, "_auto_test_last", 0) < mins * 60:
+            return
+        self._auto_test_last = now
+        self.log(f"定时测速：每 {mins} 分钟一次，开始整组测速")
+        self._test_group(auto=True)
+
+    def _open_dir(self, path):
+        try:
+            path = pathlib.Path(path)
+            path.mkdir(parents=True, exist_ok=True)
+            os.startfile(str(path))        # noqa: S606 - Windows 桌面程序，直接交给资源管理器
+        except Exception as e:             # noqa: BLE001
+            self.log(f"[ERR] 打开目录失败：{e}")
 
     def _show(self):
         self.showNormal()

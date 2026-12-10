@@ -3,7 +3,7 @@ import json
 import os
 import pathlib
 
-VERSION = "0.6.1"  # 与 更新日志.md 顶部一致
+VERSION = "0.6.2"  # 与 更新日志.md 顶部一致
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CONFIG_PATH = ROOT / "config.json"
@@ -38,6 +38,8 @@ DEFAULTS = {
     "theme": "dark",          # dark / light，顶栏「换成浅色皮肤」按钮切换
     "run_at_login": "none",   # 开机自启方式："none" / "run"（HKCU Run，普通权限）/ "task"（计划任务，最高权限带 TUN）
     "auto_update_hours": 0,   # 订阅自动更新间隔（小时），0 = 关闭
+    "log_follow": False,      # 日志页「跟随内核日志」：每 2 秒把 core-*.log 的增量追加进来
+    "auto_test_min": 0,       # 节点页定时测速（分钟），0 = 关闭
     "system_proxy_on_exit": "restore",
 }
 
