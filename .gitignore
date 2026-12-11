@@ -13,3 +13,6 @@ _preview/
 backups/
 _upstream/
 *.bak-*
+
+# 本机生成的启动快捷方式（内含绝对路径，换机器就失效；launch.vbs 才是真入口）
+PigHoush Fly.lnk

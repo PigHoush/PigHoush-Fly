@@ -591,7 +591,7 @@ class MainWindow(QMainWindow):
         self.cb_runlogin.setToolTip(
             "普通：写 HKCU\\...\\Run，登录后拉起界面，但 TUN 起不来。\n"
             "计划任务：ONLOGON + 最高权限，开机即是管理员，TUN 直接可用；\n"
-            "创建这一步需要管理员权限（用管理员身份运行一次 start.bat）。"
+            "创建这一步需要管理员权限（用管理员身份运行一次 launch.vbs）。"
         )
         try:
             cur_mode = autostart.mode()
@@ -2217,7 +2217,7 @@ class MainWindow(QMainWindow):
     def _sync_labels(self):
         self.addr.setText(f"本地代理  127.0.0.1:{self.cfg['port']}")
         if self.cfg.get("tun") and not winproxy.is_admin():
-            self.addr.setText("TUN 需管理员权限，请用管理员身份运行 start.bat")
+            self.addr.setText("TUN 需管理员权限，请用管理员身份运行 launch.vbs")
 
     # ---------------- 动作 ----------------
     def _toggle_core(self):
@@ -2682,11 +2682,23 @@ def _install_crash_log(root) -> None:
 
 
 def main() -> int:
+    # 独立任务栏身份：不设的话 Windows 会把窗口归到 python.exe 名下，
+    # 任务栏 / Alt-Tab 显示的是解释器图标，看着不像一个独立程序。
+    # 必须在 QApplication 之前设置才生效。
+    if sys.platform == "win32":
+        try:
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("PigHoush.Fly")
+        except Exception:                                    # noqa: BLE001
+            pass
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     _c = C.load()
     _install_crash_log(C.ROOT)
-    app.setStyleSheet(style_for(str(_c.get("theme") or "dark")))
+    _theme = str(_c.get("theme") or "dark")
+    app.setStyleSheet(style_for(_theme))
+    # 应用级图标：托盘/任务栏/弹窗都取它，避免有的地方露出默认图标
+    app.setWindowIcon(app_icon(_theme))
     w = MainWindow()
     # 启动即缩到托盘：开机自启（计划任务）不该弹窗打断；托盘不可用就照常显示，
     # 不然会出现「程序起来了但界面上什么都没有」

@@ -127,7 +127,7 @@ def enable_task(root, python) -> str:
         msg = (r.stderr or b"").decode("mbcs", "ignore").strip() or \
               (r.stdout or b"").decode("mbcs", "ignore").strip()
         raise RuntimeError(
-            "创建计划任务失败（这一步需要管理员权限，请先用管理员身份运行一次 start.bat）：\n"
+            "创建计划任务失败（这一步需要管理员权限，请先用管理员身份运行一次 launch.vbs）：\n"
             + (msg[:300] or f"schtasks exit {r.returncode}")
         )
     return f'计划任务 {TASK_NAME} · "{exe}" "{script}"'

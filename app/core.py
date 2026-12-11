@@ -165,7 +165,7 @@ class Core:
             import winproxy
             if not winproxy.is_admin():
                 raise RuntimeError(
-                    "TUN 模式需要管理员权限：请右键 start.bat →「以管理员身份运行」"
+                    "TUN 模式需要管理员权限：请右键 launch.vbs →「以管理员身份运行」"
                 )
             dll = root / "core" / "wintun.dll"
             if dll.exists():
