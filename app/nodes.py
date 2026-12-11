@@ -65,8 +65,13 @@ def select(api, group: str, name: str) -> None:
     api.call("/proxies/" + urllib.parse.quote(str(group), safe=""), "PUT", {"name": str(name)})
 
 
-def delay(api, name: str, url: str = TEST_URL, timeout_ms: int = 5000):
-    """单节点测速。返回毫秒数；失败返回 None（超时、节点不可用都算 None）。"""
+def delay(api, name: str, url: str = None, timeout_ms: int = 5000):
+    """单节点测速。返回毫秒数；失败返回 None（超时、节点不可用都算 None）。
+
+    url 为空时用默认 TEST_URL；界面会传 config.json 的 test_url（机场对默认
+    地址不通时，整组测速会全红，其实节点能用）。
+    """
+    url = str(url or TEST_URL)
     q = urllib.parse.urlencode({"url": url, "timeout": timeout_ms})
     path = "/proxies/" + urllib.parse.quote(str(name), safe="") + "/delay?" + q
     try:

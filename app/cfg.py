@@ -3,7 +3,7 @@ import json
 import os
 import pathlib
 
-VERSION = "0.6.6"  # 与 更新日志.md 顶部一致
+VERSION = "0.6.7"  # 与 更新日志.md 顶部一致
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CONFIG_PATH = ROOT / "config.json"
@@ -42,6 +42,9 @@ DEFAULTS = {
     "log_follow": False,      # 日志页「跟随内核日志」：每 2 秒把 core-*.log 的增量追加进来
     "auto_test_min": 0,       # 节点页定时测速（分钟），0 = 关闭
     "system_proxy_on_exit": "restore",
+    "start_min": False,       # 启动时直接缩到托盘，不弹窗口（开机自启场景用）
+    "test_url": "http://www.gstatic.com/generate_204",   # 节点测速地址，机场对默认地址不通时可换
+    "log_level": "info",      # 内核日志级别：info / debug / warning / error
 }
 
 
@@ -57,6 +60,9 @@ _TYPES = {
     "policy": str,
     "run_at_login": str,
     "system_proxy_on_exit": str,
+    "start_min": bool,
+    "test_url": str,
+    "log_level": str,
 }
 
 _PORT_RANGE = {"port", "controller_port"}

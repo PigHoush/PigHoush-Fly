@@ -16,7 +16,7 @@ from PySide6.QtGui import (QAction, QBrush, QColor, QFont, QIcon, QLinearGradien
                               QPainter, QPainterPath, QPen, QPixmap)
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout,
-    QHeaderView, QLabel, QLineEdit, QListWidget, QMainWindow, QMenu, QMessageBox,
+    QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget, QMainWindow, QMenu, QMessageBox,
     QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QSplitter,
     QSizePolicy, QSystemTrayIcon, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
@@ -317,15 +317,16 @@ class _DelaySignals(QObject):
 class _DelayTask(QRunnable):
     """单节点测速，跑在线程池里，避免界面卡住。"""
 
-    def __init__(self, api, name: str, sig: _DelaySignals):
+    def __init__(self, api, name: str, sig: _DelaySignals, url: str = ""):
         super().__init__()
         self.api = api
         self.name = name
         self.sig = sig
+        self.url = url
 
     def run(self):
         try:
-            ms = nodes.delay(self.api, self.name)
+            ms = nodes.delay(self.api, self.name, self.url or None)
         except Exception:
             ms = None
         self.sig.one.emit(self.name, ms)
@@ -426,6 +427,8 @@ class MainWindow(QMainWindow):
         self._follow_path = ""
         self._follow_reset = True
         self._auto_test_last = time.time()
+        self._conn_sort = None            # (视图, 列, 是否降序)；None = 内核返回顺序
+        self._tray_tip_cache = None
 
         self.theme = str(self.cfg.get("theme") or "dark")
         self.setWindowTitle("PigHoush Fly")
@@ -595,6 +598,14 @@ class MainWindow(QMainWindow):
         self.cb_runlogin.setCurrentIndex(idx if idx >= 0 else 0)
         self.cb_runlogin.activated.connect(self._on_runlogin_changed)
         row3.addWidget(self.cb_runlogin)
+
+        # 开机自启多半在登录瞬间，弹窗会挡人；配合计划任务用
+        self.cb_startmin = QCheckBox("启动时缩到托盘")
+        self.cb_startmin.setToolTip("开机自启时不弹窗口，只在托盘待命；双击托盘图标再打开")
+        self.cb_startmin.setChecked(bool(self.cfg.get("start_min")))
+        self.cb_startmin.stateChanged.connect(self._save_form)
+        row3.addSpacing(14)
+        row3.addWidget(self.cb_startmin)
         row3.addStretch(1)
         ctl.layout_.addLayout(row3)
         outer.addWidget(ctl)
@@ -660,6 +671,12 @@ class MainWindow(QMainWindow):
         self.lab_reload.setStyleSheet("color:#d99b2b;")
         self.lab_reload.setVisible(False)
         st.layout_.addWidget(self.lab_reload)
+
+        # 流量快用完 / 快到期时亮一行红字（每次运行只弹一次托盘气泡）
+        self.lab_notice = QLabel("")
+        self.lab_notice.setStyleSheet("color:#e05561;")
+        self.lab_notice.setVisible(False)
+        st.layout_.addWidget(self.lab_notice)
         outer.addWidget(st)
 
         # 日志（可过滤；「读内核日志」把当天 core-*.log 的尾部拉进来一起过滤）
@@ -691,6 +708,20 @@ class MainWindow(QMainWindow):
         self.btn_klog.setObjectName("ghost")
         self.btn_klog.clicked.connect(self._tail_kernel_log)
         loghead.addWidget(self.btn_klog)
+
+        # 日志级别：调规则时切 debug 才能看到每条规则的匹配过程
+        self.cb_log_level = QComboBox()
+        self.cb_log_level.addItem("普通日志", "info")
+        self.cb_log_level.addItem("调试日志", "debug")
+        self.cb_log_level.addItem("只看警告", "warning")
+        self.cb_log_level.addItem("只看错误", "error")
+        self.cb_log_level.setToolTip("内核日志级别。排查规则不命中时切「调试日志」，日志会明显变多")
+        self.cb_log_level.setFixedWidth(96)
+        _lv = str(self.cfg.get("log_level") or "info")
+        _li = self.cb_log_level.findData(_lv)
+        self.cb_log_level.setCurrentIndex(_li if _li >= 0 else 0)
+        self.cb_log_level.activated.connect(self._on_log_level_changed)
+        loghead.addWidget(self.cb_log_level)
         btn_log_clear = QPushButton("清空")
         btn_log_clear.setObjectName("ghost")
         btn_log_clear.clicked.connect(self._clear_log)
@@ -711,6 +742,9 @@ class MainWindow(QMainWindow):
         self.tabs.addTab(self.page_nodes, "节点")
         self.page_conn = self._build_connections_page()
         self.tabs.addTab(self.page_conn, "连接")
+        self.page_rules = self._build_rules_page()
+        self.tabs.addTab(self.page_rules, "规则")
+        self.tabs.currentChanged.connect(self._on_tab_changed)
 
         root = QWidget()
         col = QVBoxLayout(root)
@@ -821,7 +855,43 @@ class MainWindow(QMainWindow):
             return u
         return u[:34] + "…" + u[-6:]
 
+    def _check_sub_notice(self):
+        """剩余流量 <10% 或到期 <7 天时在概览亮红字；每次运行只弹一次托盘气泡。"""
+        if not hasattr(self, "lab_notice"):
+            return
+        msgs = []
+        try:
+            info = (subs.meta(self.root, self.cfg) or {}).get("userinfo") or {}
+            total = int(info.get("total") or 0)
+            used = int(info.get("upload") or 0) + int(info.get("download") or 0)
+            if total > 0:
+                left = max(0, total - used)
+                if left / total < 0.10:
+                    msgs.append(f"订阅流量只剩 {subs.fmt_size(left)}（{left / total * 100:.0f}%）")
+            exp = int(info.get("expire") or 0)
+            if exp > 0:
+                days = (exp - time.time()) / 86400
+                if days < 0:
+                    msgs.append("订阅已过期")
+                elif days < 7:
+                    msgs.append(f"订阅 {int(days) + 1} 天内到期")
+        except Exception:                                  # noqa: BLE001
+            msgs = []
+        if not msgs:
+            self.lab_notice.setText("")
+            self.lab_notice.setVisible(False)
+            return
+        text = " · ".join(msgs) + "，记得续费或换订阅"
+        self.lab_notice.setText(text)
+        self.lab_notice.setVisible(True)
+        if not getattr(self, "_notice_shown", False):
+            self._notice_shown = True
+            if self._tray:
+                self._tray.showMessage("PigHoush Fly", text, QSystemTrayIcon.Warning, 6000)
+            self.log(text)
+
     def _sync_sub_label(self):
+        self._check_sub_notice()
         m = subs.meta(self.root, self.cfg)
         ui = m.get("userinfo") or {}
 
@@ -1120,6 +1190,9 @@ class MainWindow(QMainWindow):
         for i, w in ((1, 118), (2, 132), (3, 190), (4, 96), (5, 96), (6, 76)):
             hc.setSectionResizeMode(i, QHeaderView.Fixed)
             hc.resizeSection(i, w)
+        # 排序自己算（每秒重建行，交给 QTableWidget 排会跟刷新打架）
+        hc.setSortIndicatorShown(True)
+        hc.sectionClicked.connect(self._sort_conn_table)
         self.tbl_conn.doubleClicked.connect(lambda *_: self._close_selected_conn())
         outer.addWidget(self.tbl_conn, 1)
 
@@ -1128,6 +1201,116 @@ class MainWindow(QMainWindow):
         outer.addWidget(self.lab_conn_page)
         self._conns = []
         return page
+
+    # ---------------- 规则页 ----------------
+    def _build_rules_page(self):
+        page = QWidget()
+        outer = QVBoxLayout(page)
+        outer.setContentsMargins(18, 16, 18, 16)
+        outer.setSpacing(10)
+
+        bar = QHBoxLayout()
+        self.ed_rule = QLineEdit()
+        self.ed_rule.setPlaceholderText("搜索规则类型 / 内容 / 策略…")
+        self.ed_rule.textChanged.connect(self._filter_rules)
+        bar.addWidget(self.ed_rule, 1)
+        btn_rules = QPushButton("刷新规则")
+        btn_rules.clicked.connect(self._load_rules)
+        bar.addWidget(btn_rules)
+        outer.addLayout(bar)
+
+        self.tbl_rules = QTableWidget(0, 4)
+        self.tbl_rules.setHorizontalHeaderLabels(["#", "类型", "内容", "策略"])
+        self.tbl_rules.verticalHeader().setVisible(False)
+        self.tbl_rules.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.tbl_rules.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.tbl_rules.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.tbl_rules.setShowGrid(False)
+        hr = self.tbl_rules.horizontalHeader()
+        hr.setSectionResizeMode(2, QHeaderView.Stretch)
+        hr.setMinimumSectionSize(48)
+        for i, w in ((0, 52), (1, 148), (3, 176)):
+            hr.setSectionResizeMode(i, QHeaderView.Fixed)
+            hr.resizeSection(i, w)
+        outer.addWidget(self.tbl_rules, 1)
+
+        self.lab_rules = QLabel("")
+        self.lab_rules.setObjectName("sub")
+        outer.addWidget(self.lab_rules)
+        return page
+
+    def _rule_rows_now(self) -> list:
+        """当前规则：[{type, payload, proxy}]。内核在跑读 /rules，否则用启动时生成的。"""
+        rows = []
+        if self.core.is_running():
+            try:
+                data = self._api.call("/rules") or {}
+                for r in (data.get("rules") or []):
+                    rows.append({
+                        "type": str(r.get("type") or ""),
+                        "payload": str(r.get("payload") or ""),
+                        "proxy": str(r.get("proxy") or ""),
+                    })
+            except Exception as e:
+                self.log(f"[ERR] 读规则失败: {e}")
+        if rows:
+            return rows
+        # 兜底：generate_config 返回的是 "TYPE,PAYLOAD,TARGET" 字符串
+        # （core.rules 也可能被外部替换成方法，这里兼容一下，别让规则页把窗口带崩）
+        saved = getattr(self.core, "rules", None)
+        if callable(saved):
+            try:
+                saved = saved()
+            except Exception:
+                saved = []
+        for rule in (saved or []):
+            parts = [p.strip() for p in str(rule).split(",")]
+            if len(parts) >= 3:
+                rows.append({"type": parts[0], "payload": ",".join(parts[1:-1]), "proxy": parts[-1]})
+            elif len(parts) == 2:
+                rows.append({"type": parts[0], "payload": parts[1], "proxy": ""})
+        return rows
+
+    def _load_rules(self):
+        if not getattr(self, "tbl_rules", None):
+            return
+        rows = self._rule_rows_now()
+        self.tbl_rules.setRowCount(len(rows))
+        for i, r in enumerate(rows):
+            for col, text in ((0, str(i + 1)), (1, r["type"]), (2, r["payload"]), (3, r["proxy"])):
+                item = QTableWidgetItem(text)
+                if col == 0:
+                    item.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                self.tbl_rules.setItem(i, col, item)
+        self._filter_rules(self.ed_rule.text())
+        src = "内核" if self.core.is_running() else "上次生成的配置"
+        self.lab_rules.setText(
+            f"共 {len(rows)} 条规则（来源：{src}） · "
+            "规则由白名单自动生成，改完回「概览」点「重载规则」才会重新生成"
+        )
+
+    def _filter_rules(self, text: str):
+        if not getattr(self, "tbl_rules", None):
+            return
+        q = (text or "").strip().lower()
+        shown = 0
+        for r in range(self.tbl_rules.rowCount()):
+            hit = True
+            if q:
+                cells = []
+                for col in range(self.tbl_rules.columnCount()):
+                    it = self.tbl_rules.item(r, col)
+                    cells.append(it.text() if it else "")
+                hit = q in " ".join(cells).lower()
+            self.tbl_rules.setRowHidden(r, not hit)
+            shown += 1 if hit else 0
+        if q:
+            self.lab_rules.setText(f"匹配 {shown} 条 / 共 {self.tbl_rules.rowCount()} 条")
+
+    def _on_tab_changed(self, _idx: int):
+        # 只在切到规则页时读一次，别在后台每秒轮询 /rules
+        if getattr(self, "page_rules", None) is not None and self.tabs.currentWidget() is self.page_rules:
+            self._load_rules()
 
     @staticmethod
     def _conn_host(c) -> str:
@@ -1174,9 +1357,33 @@ class MainWindow(QMainWindow):
                 self._conns = []
         self._fill_connections()
 
+    def _conn_apply_sort_indicator(self, mode: str):
+        """表头箭头跟着当前视图走：切到另一套列时把箭头清掉。"""
+        hdr = self.tbl_conn.horizontalHeader()
+        sort = getattr(self, "_conn_sort", None)
+        if sort and sort[0] == mode:
+            hdr.setSortIndicator(sort[1], Qt.DescendingOrder if sort[2] else Qt.AscendingOrder)
+        else:
+            hdr.setSortIndicator(-1, Qt.AscendingOrder)
+
+    def _sort_conn_table(self, col: int):
+        mode = self.cb_conn_view.currentData() if hasattr(self, "cb_conn_view") else "list"
+        cur = getattr(self, "_conn_sort", None)
+        if cur and cur[0] == mode and cur[1] == col:
+            desc = not cur[2]
+        else:
+            desc = col >= 4      # 上传/下载/时长默认降序（找占带宽的更快），文本默认升序
+        if mode == "proc" and col > 3:
+            return
+        self._conn_sort = (mode, col, desc)
+        self._fill_connections()
+
     def _fill_connections(self):
         q = (self.ed_conn.text() or "").strip().lower()
         mode = self.cb_conn_view.currentData() if hasattr(self, "cb_conn_view") else "list"
+        sort = getattr(self, "_conn_sort", None)
+        if not (sort and sort[0] == mode):
+            sort = None
 
         # —— 按进程汇总：谁在占带宽 ——
         if mode == "proc":
@@ -1188,8 +1395,18 @@ class MainWindow(QMainWindow):
                 a["up"] += int(c.get("upload") or 0)
                 a["dn"] += int(c.get("download") or 0)
             rows = [(k, v) for k, v in agg.items() if not q or q in k.lower()]
-            rows.sort(key=lambda kv: kv[1]["dn"] + kv[1]["up"], reverse=True)
+            keymap = {
+                0: lambda kv: str(kv[0]).lower(),
+                1: lambda kv: kv[1]["n"],
+                2: lambda kv: kv[1]["up"],
+                3: lambda kv: kv[1]["dn"],
+            }
+            if sort and sort[1] in keymap:
+                rows.sort(key=keymap[sort[1]], reverse=sort[2])
+            else:
+                rows.sort(key=lambda kv: kv[1]["dn"] + kv[1]["up"], reverse=True)
             self._set_conn_columns(4, ["进程", "连接", "上传", "下载"])
+            self._conn_apply_sort_indicator("proc")
             self.tbl_conn.setRowCount(len(rows))
             for r, (name, a) in enumerate(rows):
                 cells = [name, str(a["n"]), self._rate(a["up"]), self._rate(a["dn"])]
@@ -1213,23 +1430,44 @@ class MainWindow(QMainWindow):
             chain = " → ".join(c.get("chains") or [])
             if q and q not in f"{host} {proc} {rule} {chain}".lower():
                 continue
-            rows.append((c, host, proc, rule, chain))
-        self._set_conn_columns(7, ["目标", "进程", "规则", "链路", "上传", "下载", "时长"])
-        self.tbl_conn.setRowCount(len(rows))
-        for r, (c, host, proc, rule, chain) in enumerate(rows):
-            dur = "—"
+            up = int(c.get("upload") or 0)
+            dn = int(c.get("download") or 0)
+            dur_s = -1
             try:
                 start = str(c.get("start") or "")
                 if start:
                     ts = start.replace("Z", "+00:00")
                     dt = datetime.datetime.fromisoformat(ts)
                     now = datetime.datetime.now(dt.tzinfo) if dt.tzinfo else datetime.datetime.now()
-                    sec = max(0, int((now - dt).total_seconds()))
-                    dur = f"{sec // 60}m{sec % 60:02d}s" if sec >= 60 else f"{sec}s"
+                    dur_s = max(0, int((now - dt).total_seconds()))
             except Exception:
+                dur_s = -1
+            if dur_s < 0:
                 dur = "—"
+            elif dur_s >= 60:
+                dur = f"{dur_s // 60}m{dur_s % 60:02d}s"
+            else:
+                dur = f"{dur_s}s"
+            rows.append((c, host, proc, rule, chain, up, dn, dur_s, dur))
+
+        keymap = {
+            0: lambda r: str(r[1] or "").lower(),
+            1: lambda r: str(r[2] or "").lower(),
+            2: lambda r: str(r[3] or "").lower(),
+            3: lambda r: str(r[4] or "").lower(),
+            4: lambda r: r[5],
+            5: lambda r: r[6],
+            6: lambda r: r[7],
+        }
+        if sort and sort[1] in keymap:
+            rows.sort(key=keymap[sort[1]], reverse=sort[2])
+
+        self._set_conn_columns(7, ["目标", "进程", "规则", "链路", "上传", "下载", "时长"])
+        self._conn_apply_sort_indicator("list")
+        self.tbl_conn.setRowCount(len(rows))
+        for r, (c, host, proc, rule, chain, up, dn, dur_s, dur) in enumerate(rows):
             cells = [host or "(无主机)", proc, rule or "—", chain or "—",
-                     self._rate(c.get("upload") or 0), self._rate(c.get("download") or 0), dur]
+                     self._rate(up), self._rate(dn), dur]
             for col, text in enumerate(cells):
                 item = QTableWidgetItem(text)
                 if col == 0:
@@ -1397,8 +1635,15 @@ class MainWindow(QMainWindow):
 
         self.lab_nodes = QLabel("")
         self.lab_nodes.setObjectName("sub")
-        outer.addWidget(self.lab_nodes)
+        foot = QHBoxLayout()
+        foot.addWidget(self.lab_nodes, 1)
+        self.btn_test_url = QPushButton("测速源…")
+        self.btn_test_url.setObjectName("ghost")
+        self.btn_test_url.clicked.connect(self._set_test_url)
+        foot.addWidget(self.btn_test_url)
+        outer.addLayout(foot)
 
+        self._sync_test_url_hint()
         self._load_nodes()
         return page
 
@@ -1528,6 +1773,36 @@ class MainWindow(QMainWindow):
         self._load_nodes()
         self._refresh_exit(force=True)     # 换了节点，出口 IP 立刻重查，别等 30 秒节流
 
+    def _test_url_now(self) -> str:
+        return str(self.cfg.get("test_url") or nodes.TEST_URL)
+
+    def _sync_test_url_hint(self):
+        if not hasattr(self, "btn_test_url"):
+            return
+        self.btn_test_url.setToolTip(
+            f"当前测速地址：{self._test_url_now()}\n"
+            "机场对这个地址不通时整组测速会全红，其实节点能用；\n"
+            "换个 204 地址再测一次即可。"
+        )
+
+    def _set_test_url(self):
+        cur = self._test_url_now()
+        text, ok = QInputDialog.getText(
+            self, "测速地址",
+            "节点测速用的地址（一般取 HTTP 204，响应快、几乎不吃流量）：",
+            text=cur,
+        )
+        text = (text or "").strip()
+        if not ok or not text:
+            return
+        if not text.lower().startswith(("http://", "https://")):
+            QMessageBox.warning(self, "地址不对", "要以 http:// 或 https:// 开头")
+            return
+        self.cfg["test_url"] = text
+        C.save(self.cfg)
+        self._sync_test_url_hint()
+        self.log(f"测速地址改为 {text}，再点「测速整组」生效")
+
     def _test_group(self, auto: bool = False):
         if not self.core.is_running():
             if not auto:
@@ -1548,7 +1823,7 @@ class MainWindow(QMainWindow):
         self._speed_sig.one.connect(self._on_delay)
         self._speed_sig.done.connect(self._on_delay_done)
         for name in names:
-            self._pool.start(_DelayTask(self._api, name, self._speed_sig))
+            self._pool.start(_DelayTask(self._api, name, self._speed_sig, self._test_url_now()))
         self.log(f"开始测速：{len(names)} 个节点")
 
     def _set_delay_row(self, row: int, name: str, ms):
@@ -1693,20 +1968,39 @@ class MainWindow(QMainWindow):
         self.act_sysproxy.setChecked(pointed)
         self.act_sysproxy.setText("系统代理：已指向本程序" if pointed else "设为系统代理")
 
-        # 托盘提示：悬停就能看剩余流量和当前节点，不用开窗口
+        # 托盘提示：悬停就能看当前节点、实时速率和剩余流量，不用开窗口
+        left = ""
         try:
             info = (subs.meta(self.root, self.cfg) or {}).get("userinfo") or {}
             total = int(info.get("total") or 0)
-            left = ""
             if total > 0:
                 used = int(info.get("upload") or 0) + int(info.get("download") or 0)
                 left = f" · 剩 {subs.fmt_size(max(0, total - used))}"
-            self._tray.setToolTip(
-                "PigHoush Fly" + ("（运行中）" if running else "")
-                + (f" · {node}" if node else "") + left
-            )
         except Exception:                                  # noqa: BLE001
-            self._tray.setToolTip("PigHoush Fly")
+            left = ""
+        self._tray_node = node
+        self._tray_left = left
+        self._tray_tip()
+
+    def _tray_tip(self, up: int = None, down: int = None):
+        """组装托盘悬停文本。
+
+        节点 / 剩余流量由 _sync_tray 缓存（要读文件，不适合每秒算）；
+        速率由 _tick 每 2 秒送进来。文本没变就不 set，避免托盘提示闪烁。
+        """
+        if not self._tray:
+            return
+        running = self.core.is_running()
+        txt = "PigHoush Fly" + ("（运行中）" if running else "")
+        node = getattr(self, "_tray_node", "")
+        if node:
+            txt += f" · {node}"
+        if running and up is not None and down is not None:
+            txt += f" · ↓{self._rate(down)} ↑{self._rate(up)}"
+        txt += getattr(self, "_tray_left", "")
+        if txt != getattr(self, "_tray_tip_cache", None):
+            self._tray.setToolTip(txt)
+            self._tray_tip_cache = txt
 
     def _set_mode_from_tray(self, mode: str):
         if not self.core.is_running():
@@ -1785,6 +2079,8 @@ class MainWindow(QMainWindow):
         self.cfg["port"] = int(self.sp_port.value())
         self.cfg["controller_port"] = int(self.sp_ctrl.value())
         self.cfg["tun"] = bool(self.cb_tun.isChecked())
+        if hasattr(self, "cb_startmin"):
+            self.cfg["start_min"] = bool(self.cb_startmin.isChecked())
         C.save(self.cfg)
         self._sync_labels()
         if self.core.is_running():
@@ -1935,6 +2231,8 @@ class MainWindow(QMainWindow):
         if not running:
             self._tick_conn_page()
             self._sync_state()
+            if self._tray:
+                self._tray_tip()      # 内核停了也把速率从托盘提示里撤掉
             return
         conns = self.core.connections()
         self._tick_conn_page(conns)
@@ -1947,6 +2245,10 @@ class MainWindow(QMainWindow):
         self.lab_down.setText(self._rate(d_down))
         self.graph.push(d_up, d_down)
         self._last_up, self._last_down = up, down
+        # 托盘提示里的实时速率：2 秒一次足够，太勤会让系统托盘的提示反复重绘
+        self._tray_cnt = getattr(self, "_tray_cnt", 0) + 1
+        if self._tray and self._tray_cnt % 2 == 0:
+            self._tray_tip(d_up, d_down)
         self._refresh_exit()
         self._sync_state()
         self._auto_test_tick()
@@ -2072,6 +2374,20 @@ class MainWindow(QMainWindow):
     # ---------------- 跟随内核日志 / 定时测速 ----------------
     def _kernel_log_path(self) -> pathlib.Path:
         return self.root / "logs" / f"core-{time.strftime('%Y%m%d')}.log"
+
+    # ---------------- 日志级别 ----------------
+    def _on_log_level_changed(self, _idx=0):
+        lv = str(self.cb_log_level.currentData() or "info")
+        self.cfg["log_level"] = lv
+        C.save(self.cfg)
+        if not self.core.is_running():
+            self.log(f"日志级别已设为 {lv}，下次启动内核生效")
+            return
+        try:
+            got = self.core.set_log_level(lv)
+            self.log(f"内核日志级别已切为 {got}（不用重启）")
+        except Exception as e:
+            self.log(f"[ERR] 切日志级别失败: {e}（重启内核后按新级别生效）")
 
     def _save_log_follow(self, on: bool):
         self.cfg["log_follow"] = bool(on)
@@ -2229,5 +2545,10 @@ def main() -> int:
     _install_crash_log(C.ROOT)
     app.setStyleSheet(style_for(str(_c.get("theme") or "dark")))
     w = MainWindow()
-    w.show()
+    # 启动即缩到托盘：开机自启（计划任务）不该弹窗打断；托盘不可用就照常显示，
+    # 不然会出现「程序起来了但界面上什么都没有」
+    if bool(_c.get("start_min")) and QSystemTrayIcon.isSystemTrayAvailable():
+        w.hide()
+    else:
+        w.show()
     return app.exec()

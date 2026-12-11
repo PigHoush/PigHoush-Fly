@@ -32,7 +32,7 @@ def generate_config(cfg: dict, log=print):
     sub["tproxy-port"] = 0
     sub["allow-lan"] = False
     sub["mode"] = str(cfg.get("mode") or "rule")      # 沿用上次切的出站模式
-    sub["log-level"] = "info"
+    sub["log-level"] = str(cfg.get("log_level") or "info")   # 界面可切，排查规则时用 debug
     sub["external-controller"] = f"127.0.0.1:{cport}"
     sub["secret"] = str(cfg.get("secret") or "")
     sub["find-process-mode"] = "always"
@@ -310,6 +310,12 @@ class Core:
         mode = mode if mode in self.MODES else "rule"
         self.api.call("/configs", "PATCH", {"mode": mode})
         return mode
+
+    def set_log_level(self, level: str) -> str:
+        """热改内核日志级别（PATCH /configs），不用重启内核。"""
+        level = level if level in ("info", "debug", "warning", "error") else "info"
+        self.api.call("/configs", "PATCH", {"log-level": level})
+        return level
 
     def close_connection(self, conn_id: str) -> None:
         self.api.call(f"/connections/{conn_id}", "DELETE")
