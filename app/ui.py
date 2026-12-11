@@ -395,6 +395,13 @@ class _ExitTask(QRunnable):
 
 
 class MainWindow(QMainWindow):
+    # 窗口最小阈值：再小顶栏（logo + 副标题 + 皮肤按钮 + 状态）和仪表盘四指标就会挤成一团
+    MIN_W = 760
+    MIN_H = 560
+    # 理想尺寸：屏幕上放得下就用它，放不下按可用区域等比收，收不过最小阈值就停在阈值
+    PREF_W = 920
+    PREF_H = 936
+
     def __init__(self):
         super().__init__()
         self.cfg = C.load()
@@ -436,7 +443,7 @@ class MainWindow(QMainWindow):
         self.theme = str(self.cfg.get("theme") or "dark")
         self.setWindowTitle("PigHoush Fly")
         self.setWindowIcon(app_icon(self.theme))
-        self.resize(920, 720)
+        self._fit_window()
         self._build()
         self._apply_theme(self.theme)
 
@@ -457,6 +464,26 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(600, self._start_core)
 
     # ---------------- UI ----------------
+    def _fit_window(self):
+        """按屏幕可用区域挑初始尺寸，并把下限钉在最小阈值上。
+
+        显示器小（笔记本 1366×768 / 缩放 150%）时不再硬塞 920×720 把窗口顶出屏幕外；
+        屏幕够大就还是 920×720，和以前一样。
+        """
+        self.setMinimumSize(self.MIN_W, self.MIN_H)
+        w, h = self.PREF_W, self.PREF_H
+        scr = QApplication.primaryScreen()
+        av = scr.availableGeometry() if scr is not None else None
+        if av is not None and av.width() > 0 and av.height() > 0:
+            # 留出任务栏与窗口边框，0.92 / 0.90 是实测 1080p 下既不贴边也不浪费的比例
+            w = max(self.MIN_W, min(w, int(av.width() * 0.92)))
+            h = max(self.MIN_H, min(h, int(av.height() * 0.90)))
+        self.resize(w, h)
+        if av is not None:
+            fg = self.frameGeometry()
+            fg.moveCenter(av.center())
+            self.move(fg.topLeft())
+
     def _build_topbar(self) -> QFrame:
         """基座顶栏：品牌区（logo + 名称 + 副标题）+ 监控条 + 状态。"""
         bar = QFrame()
@@ -560,15 +587,22 @@ class MainWindow(QMainWindow):
         row2.addSpacing(10)
         row2.addWidget(self.cb_tun)
         row2.addStretch(1)
+        ctl.layout_.addLayout(row2)
 
+        # 系统代理两个按钮单独一行：跟端口、TUN 挤在同一行时，
+        # 这一行的最小宽度会到 876，把整页顶到 946，窗口一窄就出横向滚动条
+        row_sp = QHBoxLayout()
+        row_sp.addWidget(QLabel("系统代理"))
+        row_sp.addSpacing(6)
         self.btn_sysproxy = QPushButton("设为系统代理")
         self.btn_sysproxy.clicked.connect(self._set_system_proxy)
-        row2.addWidget(self.btn_sysproxy)
+        row_sp.addWidget(self.btn_sysproxy)
         self.btn_restore = QPushButton("还原系统代理")
         self.btn_restore.setObjectName("danger")
         self.btn_restore.clicked.connect(self._restore_system_proxy)
-        row2.addWidget(self.btn_restore)
-        ctl.layout_.addLayout(row2)
+        row_sp.addWidget(self.btn_restore)
+        row_sp.addStretch(1)
+        ctl.layout_.addLayout(row_sp)
 
         # 出站模式（对齐 FlClash）+ 开机自启
         row3 = QHBoxLayout()
@@ -739,9 +773,16 @@ class MainWindow(QMainWindow):
         outer.addWidget(logcard)
 
         self.page_overview = page_overview
+        # 概览页是整窗最高的一页（控制卡三行 + 白名单 + 曲线 + 日志），
+        # 窗口高度不够时硬压会让控件互相重叠，套一层滚动区，装不下就滚
+        self.page_overview_scroll = QScrollArea()
+        self.page_overview_scroll.setWidgetResizable(True)
+        self.page_overview_scroll.setFrameShape(QFrame.NoFrame)
+        self.page_overview_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+        self.page_overview_scroll.setWidget(page_overview)
         self.page_dash = self._build_dash_page()
         self.tabs.addTab(self.page_dash, "仪表盘")
-        self.tabs.addTab(page_overview, "概览")
+        self.tabs.addTab(self.page_overview_scroll, "概览")
         self.tabs.addTab(self._build_subs_page(), "订阅")
         self.page_nodes = self._build_nodes_page()
         self.tabs.addTab(self.page_nodes, "节点")
@@ -777,6 +818,14 @@ class MainWindow(QMainWindow):
         self.lab_d_up = self._metric(mrow, "上行", "0 B/s")
         self.lab_d_conn = self._metric(mrow, "活跃连接", "0")
         self.lab_d_total = self._metric(mrow, "本次累计", "↓0 B ↑0 B")
+        mrow.addStretch(1)
+        # 仪表盘直接给启停，不必再切回「概览」找按钮；和概览页那个 btn_toggle 是同一个动作
+        self.btn_dash_toggle = QPushButton("启动内核")
+        self.btn_dash_toggle.setObjectName("primary")
+        self.btn_dash_toggle.setMinimumWidth(104)
+        self.btn_dash_toggle.setToolTip("等同「概览」页的启动/停止内核")
+        self.btn_dash_toggle.clicked.connect(self._toggle_core)
+        mrow.addWidget(self.btn_dash_toggle, 0, Qt.AlignVCenter)
         top.layout_.addLayout(mrow)
         outer.addWidget(top)
 
@@ -2265,6 +2314,10 @@ class MainWindow(QMainWindow):
         self.btn_toggle.setText("停止内核" if running else "启动内核")
         self.btn_toggle.setObjectName("danger" if running else "primary")
         self.btn_toggle.setStyleSheet("")  # 让 objectName 样式生效
+        if hasattr(self, "btn_dash_toggle"):
+            self.btn_dash_toggle.setText("停止内核" if running else "启动内核")
+            self.btn_dash_toggle.setObjectName("danger" if running else "primary")
+            self.btn_dash_toggle.setStyleSheet("")  # 同上：换 objectName 后要重刷一次
         if self._tray:
             self.act_toggle.setText("停止内核" if running else "启动内核")
         # /version 不必每秒查一次：状态切换或首次连上时读一次，之后走缓存
@@ -2541,7 +2594,7 @@ class MainWindow(QMainWindow):
     def _tick_follow(self):
         if not getattr(self, "cb_log_follow", None) or not self.cb_log_follow.isChecked():
             return
-        if self.tabs.currentWidget() is not getattr(self, "page_overview", None):
+        if self.tabs.currentWidget() is not getattr(self, "page_overview_scroll", None):
             return
         self._follow_once()
 
