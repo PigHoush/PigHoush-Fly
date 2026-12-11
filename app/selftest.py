@@ -1,4 +1,4 @@
-"""自检：不建窗口，只查依赖与文件。`python app\\main.pyw --selftest` 或 launch.vbs 同参。
+"""自检：不建窗口，只查依赖与文件。`python app\\main.pyw --selftest` 或 `PigHoush Fly.exe --selftest`。
 
 输出同时写 runtime\\selftest.txt（pythonw 没有 stdout 时也能看）。
 """

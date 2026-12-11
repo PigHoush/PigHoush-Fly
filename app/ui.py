@@ -591,7 +591,7 @@ class MainWindow(QMainWindow):
         self.cb_runlogin.setToolTip(
             "普通：写 HKCU\\...\\Run，登录后拉起界面，但 TUN 起不来。\n"
             "计划任务：ONLOGON + 最高权限，开机即是管理员，TUN 直接可用；\n"
-            "创建这一步需要管理员权限（用管理员身份运行一次 launch.vbs）。"
+            "创建这一步需要管理员权限（用管理员身份运行一次 PigHoush Fly.exe）。"
         )
         try:
             cur_mode = autostart.mode()
@@ -2217,7 +2217,7 @@ class MainWindow(QMainWindow):
     def _sync_labels(self):
         self.addr.setText(f"本地代理  127.0.0.1:{self.cfg['port']}")
         if self.cfg.get("tun") and not winproxy.is_admin():
-            self.addr.setText("TUN 需管理员权限，请用管理员身份运行 launch.vbs")
+            self.addr.setText("TUN 需管理员权限，请用管理员身份运行 PigHoush Fly.exe")
 
     # ---------------- 动作 ----------------
     def _toggle_core(self):

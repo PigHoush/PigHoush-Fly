@@ -75,7 +75,7 @@ QSS 用 `string.Template` 从 `_PALETTES` 生成两套，所有颜色只在一�
 | `run` | `HKCU\...\Run` 一条 `PigHoushFly`（普通权限） | 起不来 |
 | `task` | 计划任务 `PigHoushFly`，ONLOGON + `HighestAvailable` | 能起来 |
 
-- 选 `task` 这一步需要**管理员权限**（用管理员身份运行一次 `launch.vbs`），因为创建「最高权限」计划任务本身要提权。失败会弹窗并回退到真实状态，不会把旧的 `run` 先删掉。
+- 选 `task` 这一步需要**管理员权限**（用管理员身份运行一次 `PigHoush Fly.exe`），因为创建「最高权限」计划任务本身要提权。失败会弹窗并回退到真实状态，不会把旧的 `run` 先删掉。
 - 切换模式时先建新的、成功后再拆旧的，避免中途失败落成「两头空」。
 - 计划任务用 XML 导入（`/XML`）而不是 `/TR`，绕开 schtasks 对含空格路径的引号转义问题。
 
@@ -103,12 +103,13 @@ FlClash 那套壳是 16.7 万行 Dart + 2.3 万行 Rust，改皮成本远高于�
       match Match using DIRECT          ← 白名单里没有它时
 ```
 
-代价是 TUN 需要 **管理员权限**（建虚拟网卡 + 改路由表），且会全局接管流量。`launch.vbs` 只在 `config.json` 的 `tun` 为 `true` 时请求提权；关掉 TUN 就按普通权限起，不弹 UAC。
+代价是 TUN 需要 **管理员权限**（建虚拟网卡 + 改路由表），且会全局接管流量。`PigHoush Fly.exe` 只在 `config.json` 的 `tun` 为 `true` 时请求提权；关掉 TUN 就按普通权限起，不弹 UAC。
 
 ## 目录
 
 ```
 PigHoush Fly\
+  PigHoush Fly.exe       ★ 双击就用这个：27 KB 原生 GUI 程序，无控制台，自带 app.ico 图标
   config.json            端口/策略/白名单/订阅地址/TUN 开关（唯一配置入口）
   core\mihomo.exe        v1.19.34 内核（不随本工程版本走，单独可换）
   core\wintun.dll        TUN 驱动（0.14.1，启动时自动复制到 runtime\）
@@ -120,12 +121,18 @@ PigHoush Fly\
   runtime\selftest.txt 最近一次 --selftest 的结果
   logs\core-YYYYMMDD.log 内核日志
   logs\app-YYYYMMDD.log  程序自身的未捕获异常（pythonw 没有 stderr，靠它留痕）
-  app\                   cfg.py / core.py / winproxy.py / subs.py / nodes.py / ui.py / main.pyw
+  app\                   cfg.py / core.py / winproxy.py / subs.py / nodes.py / ui.py / main.pyw / launcher.cs
   app\assets\            品牌 logo（logo.png 方形透明版 / logo-white.png / logo-dark.png / app.ico）
-  launch.vbs             真·启动入口：wscript 执行，零控制台；按 config.json 的 tun 决定是否提权
-  PigHoush Fly.lnk       本机快捷方式（指向 wscript launch.vbs，带 app.ico 图标；含绝对路径，不入库）
-  start.bat              兼容入口，只转发给 launch.vbs（bat 本身仍会闪一下 cmd）
+  build-exe.bat          改过 app\launcher.cs 或图标后跑一次，用系统自带 csc.exe 重编译 exe
+  launch.vbs             兜底入口：wscript 执行，零控制台，不需要 .NET
+  start.bat              脚本入口，优先转 exe、没有 exe 就转 launch.vbs（bat 本身仍会闪一下 cmd）
 ```
+
+### 为什么是 exe 而不是 PyInstaller 打包
+
+`PigHoush Fly.exe` 只有约 27 KB，它**不含业务代码**——只是一个用 Windows 自带 `csc.exe`（.NET Framework 4.x）编出来的启动器，负责：读 `config.json` 找解释器、按 `tun` 决定要不要提权、用 `pythonw` 拉起 `app\main.pyw`。
+
+这样改 `app\*.py` 立刻生效、不用重新打包；也不需要给自带 runtime 装 pip 和 PyInstaller。代价是 exe 旁边仍要留着 `app\`、`core\`、`runtime\`、`config.json`——它不是"单文件绿色包"。真要一个能发给别人的单文件包，得用 PyInstaller 把 PySide6 和内核一起塞进去（约 80–90 MB，每次改代码重打包，启动还要解压 2–4 秒），那是另一条路。
 
 ## 关键约定（与 PigHoush 其它工具的规矩一致）
 
@@ -147,7 +154,7 @@ PigHoush Fly\
 
 ## 用法
 
-1. 双击 `PigHoush Fly.lnk`（或直接双击 `launch.vbs`）。`config.json` 里 `tun` 为 `true` 时弹一次 UAC，同意即可；关掉 TUN 就不弹
+1. 双击 `PigHoush Fly.exe`。`config.json` 里 `tun` 为 `true` 时弹一次 UAC，同意即可；关掉 TUN 就不弹
 2. **订阅页**：粘机场的 Clash/mihomo 链接 →「导入并启用」（后台下载，不卡界面，下载中按钮变灰）
 3. **节点页**：选策略组 →「测速整组」→ 双击延迟最低的那个切过去
 4. 「刷新进程」→ 勾上要放行的（默认已带 `Doubao.exe`、`quark.exe`）
@@ -176,7 +183,7 @@ PigHoush Fly\
 
 ## 已知限制
 
-- 必须 Windows + 管理员。没有管理员权限时 TUN 起不来，程序会直接报「请用管理员身份运行 launch.vbs」。
+- 必须 Windows + 管理员。没有管理员权限时 TUN 起不来，程序会直接报「请用管理员身份运行 PigHoush Fly.exe」。
 - UDP / QUIC 的进程识别弱于 TCP，浏览器走 QUIC 时可能判到直连。
 - 订阅更新（手动或自动）都只替换 `profiles\subscription.yaml`，不自动重载内核：换完要回概览点「重载规则」。
 - 内核日志里 `can't initial ASN: can't download ASN.mmdb` 是订阅里 `IP-ASN` 规则要用的库没下下来（jsdelivr 直连不稳），不影响白名单，属噪音。
