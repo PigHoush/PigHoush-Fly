@@ -123,7 +123,7 @@ ASSETS = pathlib.Path(__file__).resolve().parent / "assets"
 
 def icon_pixmap(size: int = 64, theme: str = "dark") -> QPixmap:
     """品牌 logo（方形透明版）。深色皮肤用白版，浅色皮肤用黑版；读不到就退回字母 P。"""
-    names = ("logo.png", "logo-white.png") if theme == "dark" else ("logo.png", "logo-dark.png")
+    names = ("logo.png", "logo-white.png") if theme == "dark" else ("logo-dark.png", "logo.png")
     for name in names:
         f = ASSETS / name
         if f.exists():
@@ -429,6 +429,9 @@ class MainWindow(QMainWindow):
         self._auto_test_last = time.time()
         self._conn_sort = None            # (视图, 列, 是否降序)；None = 内核返回顺序
         self._tray_tip_cache = None
+        self._run_start = 0.0             # 本次内核启动时间（仪表盘算运行时长）
+        self._run_up = 0                  # 本次运行累计上行字节
+        self._run_down = 0
 
         self.theme = str(self.cfg.get("theme") or "dark")
         self.setWindowTitle("PigHoush Fly")
@@ -736,6 +739,8 @@ class MainWindow(QMainWindow):
         outer.addWidget(logcard)
 
         self.page_overview = page_overview
+        self.page_dash = self._build_dash_page()
+        self.tabs.addTab(self.page_dash, "仪表盘")
         self.tabs.addTab(page_overview, "概览")
         self.tabs.addTab(self._build_subs_page(), "订阅")
         self.page_nodes = self._build_nodes_page()
@@ -757,6 +762,116 @@ class MainWindow(QMainWindow):
         self._build_tray()
         self._sync_labels()
         self._refresh_exit()
+
+    # ---------------- 仪表盘页 ----------------
+    def _build_dash_page(self):
+        """一屏看全：速率 / 累计 / 出口 / 内核 / 订阅。只读展示，不在这里改配置。"""
+        page = QWidget()
+        outer = QVBoxLayout(page)
+        outer.setContentsMargins(18, 16, 18, 16)
+        outer.setSpacing(12)
+
+        top = Card()
+        mrow = QHBoxLayout()
+        self.lab_d_dn = self._metric(mrow, "下行", "0 B/s")
+        self.lab_d_up = self._metric(mrow, "上行", "0 B/s")
+        self.lab_d_conn = self._metric(mrow, "活跃连接", "0")
+        self.lab_d_total = self._metric(mrow, "本次累计", "↓0 B ↑0 B")
+        top.layout_.addLayout(mrow)
+        outer.addWidget(top)
+
+        gcard = Card()
+        self.graph_dash = RateGraph()
+        self.graph_dash.setMinimumHeight(176)
+        # 卡片会被 stretch 拉高，曲线要跟着撑满，否则上下留一条黑边
+        self.graph_dash.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        gcard.layout_.addWidget(self.graph_dash)
+        outer.addWidget(gcard, 1)
+
+        info = Card()
+        irow = QHBoxLayout()
+        left = QVBoxLayout()
+        left.setSpacing(3)
+        lab_exit_t = QLabel("当前出口")
+        lab_exit_t.setObjectName("sub")
+        left.addWidget(lab_exit_t)
+        self.lab_d_exit = QLabel("—")
+        self.lab_d_exit.setWordWrap(True)
+        self.lab_d_exit.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        left.addWidget(self.lab_d_exit)
+        left.addStretch(1)
+        irow.addLayout(left, 3)
+
+        right = QVBoxLayout()
+        right.setSpacing(3)
+        lab_core_t = QLabel("内核")
+        lab_core_t.setObjectName("sub")
+        right.addWidget(lab_core_t)
+        self.lab_d_core = QLabel("未运行")
+        self.lab_d_core.setWordWrap(True)
+        right.addWidget(self.lab_d_core)
+        right.addStretch(1)
+        irow.addLayout(right, 2)
+        info.layout_.addLayout(irow)
+        outer.addWidget(info)
+
+        scard = Card()
+        srow = QHBoxLayout()
+        lab_sub_t = QLabel("订阅")
+        lab_sub_t.setObjectName("sub")
+        srow.addWidget(lab_sub_t)
+        self.pb_dash = QProgressBar()
+        self.pb_dash.setRange(0, 1000)
+        self.pb_dash.setTextVisible(False)   # 百分比放下面一行，压蓝条上读不清
+        srow.addWidget(self.pb_dash, 1)
+        scard.layout_.addLayout(srow)
+        self.lab_d_sub = QLabel("—")
+        self.lab_d_sub.setObjectName("sub")
+        scard.layout_.addWidget(self.lab_d_sub)
+        outer.addWidget(scard)
+        return page
+
+    def _update_dash(self, up_bps: int, down_bps: int, conn_n: int):
+        if not hasattr(self, "lab_d_dn"):
+            return
+        self.lab_d_up.setText(self._rate(up_bps))
+        self.lab_d_dn.setText(self._rate(down_bps))
+        self.lab_d_conn.setText(str(conn_n))
+        self._run_up += max(0, int(up_bps))
+        self._run_down += max(0, int(down_bps))
+        self.lab_d_total.setText(
+            f"↓{subs.fmt_size(self._run_down)} ↑{subs.fmt_size(self._run_up)}"
+        )
+        self.graph_dash.push(up_bps, down_bps)
+        self._dash_cnt = getattr(self, "_dash_cnt", 0) + 1
+        if self._dash_cnt % 5 == 0:      # 版本/运行时长这类不用每秒读
+            self._sync_dash_core()
+
+    def _sync_dash_core(self):
+        if not hasattr(self, "lab_d_core"):
+            return
+        if not self.core.is_running():
+            self.lab_d_core.setText("未运行")
+            self._run_start = 0.0
+            return
+        parts = []
+        ver = self._ver_cache or ""
+        if not ver:
+            try:
+                ver = self.core.version() or ""
+            except Exception:
+                ver = ""
+            self._ver_cache = ver
+        if ver:
+            parts.append(f"mihomo {ver}")
+        mode = self.cb_mode.currentData() if hasattr(self, "cb_mode") else ""
+        parts.append(MODE_LABEL.get(str(mode), str(mode) or "—"))
+        parts.append("TUN 开" if self.cfg.get("tun") else "TUN 关")
+        if self._run_start:
+            sec = max(0, int(time.time() - self._run_start))
+            h, m = sec // 3600, (sec % 3600) // 60
+            parts.append(f"已运行 {h}h{m:02d}m" if h else f"已运行 {m}m{sec % 60:02d}s")
+        self.lab_d_core.setText(" · ".join(parts))
 
     # ---------------- 订阅页 ----------------
     def _build_subs_page(self):
@@ -912,6 +1027,19 @@ class MainWindow(QMainWindow):
         if hasattr(self, "lab_traffic"):
             parts = [x for x in (subs.traffic_line(ui), subs.expire_line(ui)) if x]
             self.lab_traffic.setText("  ·  ".join(parts))
+
+        # 仪表盘上的订阅卡跟订阅页同一份数据
+        if hasattr(self, "pb_dash"):
+            self.pb_dash.setRange(0, 1000)
+            if total > 0:
+                self.pb_dash.setValue(min(1000, int(used / total * 1000)))
+                self.pb_dash.setFormat(f"已用 {used / total * 100:.1f}%")
+            else:
+                self.pb_dash.setValue(0)
+                self.pb_dash.setFormat("机场未返回流量")
+            self.lab_d_sub.setText("  ·  ".join(
+                x for x in (subs.traffic_line(ui), subs.expire_line(ui)) if x
+            ) or "—")
 
         if not m.get("exists"):
             self.lab_sub.setText("还没有订阅。粘贴地址后点「导入并启用」。")
@@ -2099,6 +2227,7 @@ class MainWindow(QMainWindow):
         self._toggle_at = now
         if self.core.is_running():
             self.core.stop()
+            self._run_start = 0.0
         else:
             self._start_core()
         self._sync_state()
@@ -2113,6 +2242,10 @@ class MainWindow(QMainWindow):
         # 内核刚起来，清掉出口查询的节流，立刻查一次
         self._exit_last = 0.0
         self._ver_cache = ""          # 内核（重）启动后版本号重新读一次
+        # 仪表盘的「本次累计」与运行时长从这一刻重新算
+        self._run_start = time.time() if self.core.is_running() else 0.0
+        self._run_up = 0
+        self._run_down = 0
         self._sync_state()
         self._refresh_exit(force=True)
 
@@ -2198,6 +2331,8 @@ class MainWindow(QMainWindow):
         self.setWindowIcon(app_icon(self.theme))
         if hasattr(self, "graph"):
             self.graph.set_theme(self.theme)
+        if hasattr(self, "graph_dash"):
+            self.graph_dash.set_theme(self.theme)
         if self._tray:
             self._tray.setIcon(app_icon(self.theme))
         for wd in self.findChildren(QWidget):
@@ -2231,6 +2366,7 @@ class MainWindow(QMainWindow):
         if not running:
             self._tick_conn_page()
             self._sync_state()
+            self._update_dash(0, 0, 0)
             if self._tray:
                 self._tray_tip()      # 内核停了也把速率从托盘提示里撤掉
             return
@@ -2245,6 +2381,7 @@ class MainWindow(QMainWindow):
         self.lab_down.setText(self._rate(d_down))
         self.graph.push(d_up, d_down)
         self._last_up, self._last_down = up, down
+        self._update_dash(d_up, d_down, len(conns))
         # 托盘提示里的实时速率：2 秒一次足够，太勤会让系统托盘的提示反复重绘
         self._tray_cnt = getattr(self, "_tray_cnt", 0) + 1
         if self._tray and self._tray_cnt % 2 == 0:
@@ -2345,11 +2482,15 @@ class MainWindow(QMainWindow):
             self._exit_last = now
             if hasattr(self, "lab_exit"):
                 self.lab_exit.setText("出口：内核未运行")
+            if hasattr(self, "lab_d_exit"):
+                self.lab_d_exit.setText("内核未运行")
             return
         self._exit_busy = True
         self._exit_last = now
         if hasattr(self, "lab_exit"):
             self.lab_exit.setText("出口：查询中…")
+        if hasattr(self, "lab_d_exit"):
+            self.lab_d_exit.setText("查询中…")
         sig = _ExitSignals(self)
         sig.done.connect(self._on_exit_done)
         self._exit_sig = sig
@@ -2363,13 +2504,15 @@ class MainWindow(QMainWindow):
         if not hasattr(self, "lab_exit"):
             return
         if err or not ip:
-            self.lab_exit.setText(
-                f"出口：{node or '—'} · IP 查询失败" + (f"（{err}）" if err else "")
-            )
+            msg = f"{node or '—'} · IP 查询失败" + (f"（{err}）" if err else "")
+            self.lab_exit.setText("出口：" + msg)
+            if hasattr(self, "lab_d_exit"):
+                self.lab_d_exit.setText(msg)
             return
-        self.lab_exit.setText(
-            f"出口：{node or '—'} · {ip}" + (f"（{place}）" if place else "")
-        )
+        msg = f"{node or '—'} · {ip}" + (f"（{place}）" if place else "")
+        self.lab_exit.setText("出口：" + msg)
+        if hasattr(self, "lab_d_exit"):
+            self.lab_d_exit.setText(msg)
 
     # ---------------- 跟随内核日志 / 定时测速 ----------------
     def _kernel_log_path(self) -> pathlib.Path:
