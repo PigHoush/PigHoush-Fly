@@ -121,9 +121,10 @@ PigHoush Fly\
   runtime\system_proxy_backup.json  系统代理快照（还原用）
   runtime\python\      自带 CPython 3.13.11 + PySide6-Essentials + PyYAML（不再引用别的工具的解释器）
   runtime\selftest.txt 最近一次 --selftest 的结果
+  runtime\appnames.json 进程中文名缓存（开始菜单 / 卸载注册表 / 版本资源三层，7 天重建）
   logs\core-YYYYMMDD.log 内核日志
   logs\app-YYYYMMDD.log  程序自身的未捕获异常（pythonw 没有 stderr，靠它留痕）
-  app\                   cfg.py / core.py / winproxy.py / subs.py / nodes.py / ui.py / main.pyw / launcher.cs
+  app\                   cfg.py / core.py / winproxy.py / subs.py / nodes.py / appnames.py / ui.py / main.pyw / launcher.cs
   app\assets\            品牌 logo（logo.png 方形透明版 / logo-white.png / logo-dark.png / app.ico）
   build-exe.bat          改过 app\launcher.cs 或图标后跑一次，用系统自带 csc.exe 重编译 exe
   launch.vbs             兜底入口：wscript 执行，零控制台，不需要 .NET
@@ -153,6 +154,8 @@ PigHoush Fly\
 - **透传订阅**：完全按订阅的规则分流，白名单不生效。
 
 白名单支持两种写法：`xxx.exe`（进程名，覆盖带/不带 `.exe` 两种写法）、`re:^firefox`（正则，原样落成 `PROCESS-NAME-REGEX`）。
+
+进程列表里每行 exe 名后面跟一个灰字中文名（`quark.exe 夸克网盘`、`weixin.exe 微信`），鼠标悬停显示安装路径。取名按「开始菜单快捷方式 → 卸载注册表 → exe 版本资源」三级兜底，缓存 7 天在 `runtime\appnames.json`；三级都取不到就只显示 exe 名。搜索框同时匹配 exe 名和中文名——输「资源管理器」能直接找到 `explorer.exe`。
 
 ## 用法
 

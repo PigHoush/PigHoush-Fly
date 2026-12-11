@@ -1,5 +1,6 @@
 """PigHoush Fly 主界面（PySide6，深色，与 PigHoush 其它工具同一套视觉）。"""
 import collections
+import ctypes
 import datetime
 import csv
 import json
@@ -10,6 +11,7 @@ import sys
 import time
 import traceback
 import urllib.request
+from ctypes import wintypes
 
 from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import (QAction, QBrush, QColor, QFont, QIcon, QLinearGradient,
@@ -22,6 +24,7 @@ from PySide6.QtWidgets import (
 )
 
 import autostart
+import appnames
 import cfg as C
 import nodes
 import subs
@@ -161,16 +164,86 @@ def app_icon(theme: str = "dark") -> QIcon:
     return QIcon(icon_pixmap(64, theme))
 
 
-def running_processes() -> list[str]:
+_TH32CS_SNAPPROCESS = 0x00000002
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+_MAX_PATH = 520
+
+
+class _PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", wintypes.DWORD),
+        ("cntUsage", wintypes.DWORD),
+        ("th32ProcessID", wintypes.DWORD),
+        ("th32DefaultHeapID", ctypes.POINTER(ctypes.c_ulong)),
+        ("th32ModuleID", wintypes.DWORD),
+        ("cntThreads", wintypes.DWORD),
+        ("th32ParentProcessID", wintypes.DWORD),
+        ("pcPriClassBase", ctypes.c_long),
+        ("dwFlags", wintypes.DWORD),
+        ("szExeFile", wintypes.WCHAR * 260),
+    ]
+
+
+def running_processes() -> dict:
+    """进程名（小写，带 .exe）→ exe 完整路径；受保护进程取不到路径时给空串。
+
+    原来走 tasklist 只拿得到名字，而中文名要靠快捷方式/注册表按**路径**对上，
+    所以换成 Toolhelp 快照 + QueryFullProcessImageName（普通权限就能查大多数进程，
+    系统级受保护进程会失败，跳过即可）。整轮约 30–60 ms。
+    """
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+    k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+    k32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+    k32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+    k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    k32.OpenProcess.restype = wintypes.HANDLE
+    k32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD,
+                                               wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+    k32.CloseHandle.argtypes = [wintypes.HANDLE]
+
+    out = {}
+    snap = k32.CreateToolhelp32Snapshot(_TH32CS_SNAPPROCESS, 0)
+    if snap and snap != wintypes.HANDLE(-1).value:
+        try:
+            entry = _PROCESSENTRY32W()
+            entry.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
+            ok = k32.Process32FirstW(snap, ctypes.byref(entry))
+            while ok:
+                name = (entry.szExeFile or "").lower()
+                if name.endswith(".exe") and name not in out:
+                    path = ""
+                    h = k32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False,
+                                        entry.th32ProcessID)
+                    if h:
+                        try:
+                            buf = ctypes.create_unicode_buffer(_MAX_PATH)
+                            size = wintypes.DWORD(_MAX_PATH)
+                            if k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size)):
+                                path = buf.value
+                        finally:
+                            k32.CloseHandle(h)
+                    out[name] = path
+                ok = k32.Process32NextW(snap, ctypes.byref(entry))
+        finally:
+            k32.CloseHandle(snap)
+    if out:
+        return out
+
+    # 兜底：快照失败（极少数受限环境）时退回 tasklist，只有名字没有路径
     try:
-        out = subprocess.run(
+        text = subprocess.run(
             ["tasklist", "/FO", "CSV", "/NH"],
             capture_output=True, timeout=12,
         ).stdout.decode("gbk", "ignore")
-        names = {row[0].strip().lower() for row in csv.reader(out.splitlines()) if row}
-        return sorted(n for n in names if n.endswith(".exe"))
+        for row in csv.reader(text.splitlines()):
+            if row:
+                name = row[0].strip().lower()
+                if name.endswith(".exe"):
+                    out.setdefault(name, "")
     except Exception:
-        return []
+        pass
+    return out
 
 
 class RateGraph(QWidget):
@@ -453,6 +526,11 @@ class MainWindow(QMainWindow):
         self.timer.start()
         self.refresh_processes()
 
+        # 中文名要扫开始菜单 + 卸载注册表，第一次 1–3 秒，丢后台；
+        # 建好只置一个标志位，由 _tick 在主线程里重画白名单
+        self._names_ready = False
+        appnames.warm(self.root, on_done=self._mark_names_ready)
+
         # 订阅自动更新：每分钟看一次是否到期，启动 4 秒后先看一次
         self.upd_timer = QTimer(self)
         self.upd_timer.setInterval(60_000)
@@ -464,6 +542,10 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(600, self._start_core)
 
     # ---------------- UI ----------------
+    def _mark_names_ready(self):
+        """后台线程回调：只翻标志位，不碰任何控件。"""
+        self._names_ready = True
+
     def _fit_window(self):
         """按屏幕可用区域挑初始尺寸，并把下限钉在最小阈值上。
 
@@ -2210,31 +2292,50 @@ class MainWindow(QMainWindow):
 
     # ---------------- 白名单 ----------------
     def refresh_processes(self):
+        """重扫进程列表；每行在 exe 名后面带一个中文名（取不到就只显示 exe 名）。"""
         procs = running_processes()
         saved = [str(x) for x in (self.cfg.get("whitelist") or [])]
         extras = [s for s in saved if s not in procs]
 
-        for cb, _ in list(self._rows.values())[:]:
-            cb.setParent(None)
-            cb.deleteLater()
+        for row, _cb, _cn in list(self._rows.values())[:]:
+            row.setParent(None)
+            row.deleteLater()
         self._rows = {}
 
-        for name in procs + extras:
+        for name in sorted(list(procs) + extras):
+            path = procs.get(name, "")
+            cn = appnames.name_for(self.root, path, name)
             cb = QCheckBox(name)
             cb.setChecked(name in saved)
             cb.stateChanged.connect(self._toggle_whitelist)
-            self.host_layout.insertWidget(self.host_layout.count() - 1, cb)
-            self._rows[name] = (cb, name in procs)
             cb.setObjectName("proc" if name in procs else "procdim")
+            if path:
+                cb.setToolTip(path)
+
+            # QCheckBox 的文本不能分段变色，中文名单独用一个灰字 label 跟在后面
+            row = QWidget()
+            lay = QHBoxLayout(row)
+            lay.setContentsMargins(0, 0, 0, 0)
+            lay.setSpacing(8)
+            lay.addWidget(cb)
+            lab = QLabel(cn)
+            lab.setObjectName("sub")
+            lab.setVisible(bool(cn))
+            lay.addWidget(lab)
+            lay.addStretch(1)
+
+            self.host_layout.insertWidget(self.host_layout.count() - 1, row)
+            self._rows[name] = (row, cb, cn)
         self._filter_rows(self.search.text())
 
     def _filter_rows(self, text: str):
         q = (text or "").strip().lower()
-        for name, (cb, _) in self._rows.items():
-            cb.setVisible(not q or q in name)
+        for name, (row, _cb, cn) in self._rows.items():
+            show = (not q) or (q in name) or bool(cn) and (q in str(cn).lower())
+            row.setVisible(bool(show))
 
     def _toggle_whitelist(self):
-        names = [n for n, (cb, _) in self._rows.items() if cb.isChecked()]
+        names = [n for n, (_row, cb, _cn) in self._rows.items() if cb.isChecked()]
         self.cfg["whitelist"] = sorted(names, key=str.lower)
         C.save(self.cfg)
         self.log(f"白名单更新（{len(names)} 项）")
@@ -2415,6 +2516,10 @@ class MainWindow(QMainWindow):
         self._follow_cnt = getattr(self, "_follow_cnt", 0) + 1
         if self._follow_cnt % 2 == 0:
             self._tick_follow()
+        if getattr(self, "_names_ready", False):
+            # 后台把中文名缓存建好了，重画一次白名单（只在主线程里做）
+            self._names_ready = False
+            self.refresh_processes()
         running = self.core.is_running()
         if not running:
             self._tick_conn_page()
