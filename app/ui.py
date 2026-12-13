@@ -761,6 +761,21 @@ class MainWindow(QMainWindow):
         btn_add.clicked.connect(self._add_manual)
         addrow.addWidget(btn_add)
         wl.layout_.addLayout(addrow)
+
+        # 进程内分流：白名单进程访问国内域名走直连，其余才走代理。
+        # 豆包/夸克这类国产客户端把国内服务也甩到境外节点时会断同步，这里给个开关。
+        self.cb_splitdom = QCheckBox(
+            f"国内域名直连（{len(self.cfg.get('domestic_domains') or [])} 个域名）"
+        )
+        self.cb_splitdom.setToolTip(
+            "勾上：白名单进程访问国内域名（豆包手机端同步、夸克网盘等）走直连，"
+            "只有境外的目的地才走节点。\n"
+            "必须开 TUN 才生效；关掉就回到「白名单进程全部走代理」。\n"
+            "域名表在 config.json 的 domestic_domains，留空则用内置默认表。"
+        )
+        self.cb_splitdom.setChecked(bool(self.cfg.get("split_domestic")))
+        self.cb_splitdom.stateChanged.connect(self._toggle_splitdom)
+        wl.layout_.addWidget(self.cb_splitdom)
         outer.addWidget(wl, 1)
 
         # 状态卡
@@ -2340,6 +2355,12 @@ class MainWindow(QMainWindow):
         C.save(self.cfg)
         self.log(f"白名单更新（{len(names)} 项）")
 
+    def _toggle_splitdom(self):
+        on = bool(self.cb_splitdom.isChecked())
+        self.cfg["split_domestic"] = on
+        C.save(self.cfg)
+        self.log("国内域名直连：" + ("开（进程内分流）" if on else "关（白名单进程全走代理）"))
+
     def _add_manual(self):
         name = self.new_name.text().strip().lower()
         if not name:
@@ -2368,6 +2389,21 @@ class MainWindow(QMainWindow):
         self.addr.setText(f"本地代理  127.0.0.1:{self.cfg['port']}")
         if self.cfg.get("tun") and not winproxy.is_admin():
             self.addr.setText("TUN 需管理员权限，请用管理员身份运行 PigHoush Fly.exe")
+            return
+        # 系统代理指向别的软件时，Electron 类客户端（豆包/夸克）会把流量交给它，
+        # 根本不进 TUN —— 进程白名单和「国内域名直连」都不会生效。
+        try:
+            wp = winproxy.read()
+            on = bool(wp.get("ProxyEnable"))
+            server = str(wp.get("ProxyServer") or "")
+            mine = str(self.cfg.get("port"))
+            if on and server and mine not in server:
+                self.addr.setText(
+                    f"系统代理正指向 {server}，会抢走豆包/夸克流量；"
+                    "进程规则需关掉它、只走 TUN 才生效"
+                )
+        except Exception:
+            pass
 
     # ---------------- 动作 ----------------
     def _toggle_core(self):

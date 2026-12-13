@@ -3,7 +3,7 @@ import json
 import os
 import pathlib
 
-VERSION = "0.6.12"  # 与 更新日志.md 顶部一致
+VERSION = "0.7.0"  # 与 更新日志.md 顶部一致
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CONFIG_PATH = ROOT / "config.json"
@@ -45,7 +45,30 @@ DEFAULTS = {
     "start_min": False,       # 启动时直接缩到托盘，不弹窗口（开机自启场景用）
     "test_url": "http://www.gstatic.com/generate_204",   # 节点测速地址，机场对默认地址不通时可换
     "log_level": "info",      # 内核日志级别：info / debug / warning / error
+    # —— 进程内分流（0.7.0）——
+    # 开：白名单进程访问下面这些国内域名走直连，其余目的地照常走代理。
+    # 关：回到老行为（白名单进程所有流量都走代理）。
+    "split_domestic": True,
+    # 走直连的国内域名（DOMAIN-SUFFIX，不带前导点）。豆包/夸克的国内服务与手机端同步都在这里。
+    "domestic_domains": [],
 }
+
+
+# 进程内分流用的国内域名默认表：豆包（字节系）+ 夸克（阿里系）。
+# 只放「走代理会出问题」的国内服务域名；用户可在 config.json 的 domestic_domains 里覆盖。
+DEFAULT_DOMESTIC_DOMAINS = [
+    # —— 豆包 / 字节系 ——
+    "doubao.com", "doubao.cn", "bytedance.com", "bytedance.net", "byted.org",
+    "byteimg.com", "bytednsdoc.com", "bytetos.com", "byted-static.com",
+    "volces.com", "volccdn.com", "zijieapi.com", "snssdk.com",
+    "pstatp.com", "toutiao.com", "ixigua.com", "bytegoofy.com",
+    "ibytedapm.com", "bytecdntp.com", "bytecdn.cn", "feishu.cn", "larkoffice.com",
+    # —— 夸克 / UC ——
+    "quark.cn", "myquark.cn", "uc.cn", "ucweb.com", "alipan.com",
+    # —— 通用国内基础服务（登录/推送/统计，走代理必出问题）——
+    "weixin.qq.com", "qq.com", "gtimg.cn", "qpic.cn", "myqcloud.com",
+    "aliyun.com", "aliyuncs.com", "alicdn.com", "bdstatic.com", "baidu.com",
+]
 
 
 _TYPES = {
@@ -63,6 +86,7 @@ _TYPES = {
     "start_min": bool,
     "test_url": str,
     "log_level": str,
+    "split_domestic": bool,
 }
 
 _PORT_RANGE = {"port", "controller_port"}
@@ -106,6 +130,10 @@ def load() -> dict:
             except Exception:
                 pass
     data["_root"] = str(ROOT)
+    # 进程内分流的域名表：config.json 留空就用内置默认表，
+    # 这样老配置不用手加字段也能拿到「国内域名直连」。
+    if not data.get("domestic_domains"):
+        data["domestic_domains"] = list(DEFAULT_DOMESTIC_DOMAINS)
     return data
 
 

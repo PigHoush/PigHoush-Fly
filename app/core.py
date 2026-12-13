@@ -13,6 +13,34 @@ import yaml
 CREATE_NO_WINDOW = 0x08000000
 
 
+def _proc_regex(name: str) -> str:
+    """白名单条目 → PROCESS-NAME-REGEX 的正则。
+
+    实测：Windows 下 PROCESS-NAME 对 ".exe" 后缀的匹配不稳，
+    用可选的 (\\.exe)? 覆盖两种写法（与上游 bittorrent 预设同款思路）。
+    """
+    stem = name[:-4] if name.lower().endswith(".exe") else name
+    stem_re = stem.replace("\\", "\\\\").replace(".", "\\.").replace("+", "\\+")
+    return f"(?i)^{stem_re}(\\.exe)?$"
+
+
+def _domestic_rules(regex: str, domains: list[str], batch: int = 8) -> list[str]:
+    """「该进程 + 国内域名 → 直连」的规则。
+
+    mihomo 的逻辑规则支持 AND 里嵌套 OR，所以按 batch 个域名合成一条：
+        AND,((PROCESS-NAME-REGEX,re),(OR,((DOMAIN-SUFFIX,a),(DOMAIN-SUFFIX,b)))),DIRECT
+    单条 OR 太长时内核解析会慢，这里按 8 个一批切。
+    """
+    out: list[str] = []
+    if not domains:
+        return out
+    for i in range(0, len(domains), batch):
+        chunk = domains[i:i + batch]
+        subs = ",".join(f"(DOMAIN-SUFFIX,{d})" for d in chunk)
+        out.append(f"AND,((PROCESS-NAME-REGEX,{regex}),(OR,({subs}))),DIRECT")
+    return out
+
+
 def generate_config(cfg: dict, log=print):
     """把订阅原文合并成内核可直接吃的 config.yaml，返回 (路径, 规则列表)。"""
     root = pathlib.Path(cfg["_root"])
@@ -74,18 +102,23 @@ def generate_config(cfg: dict, log=print):
                 if any(p.upper() in ("REJECT", "REJECT-DROP") for p in parts[2:]):
                     keep.append(rule)
         proc_rules = []
+        split = bool(cfg.get("split_domestic"))
+        domains = [str(d).strip().lstrip(".").lower()
+                   for d in (cfg.get("domestic_domains") or []) if str(d).strip()]
         for item in cfg.get("whitelist") or []:
             name = str(item).strip()
             if not name:
                 continue
             if name.lower().startswith("re:"):
-                proc_rules.append(f"PROCESS-NAME-REGEX,{name[3:]},{group}")
-                continue
-            # 实测：Windows 下 PROCESS-NAME 对 ".exe" 后缀的匹配不稳，
-            # 用可选的 (\.exe)? 正则覆盖两种写法（与上游 bittorrent 预设同款思路）
-            stem = name[:-4] if name.lower().endswith(".exe") else name
-            stem_re = stem.replace("\\", "\\\\").replace(".", "\\.").replace("+", "\\+")
-            proc_rules.append(f"PROCESS-NAME-REGEX,(?i)^{stem_re}(\\.exe)?$,{group}")
+                regex = name[3:]
+            else:
+                regex = _proc_regex(name)
+            # 先给这个进程放一条「国内域名直连」，再放整进程走代理：
+            # 豆包/夸克访问国内服务（含手机端同步）不能被甩到境外节点，
+            # 否则同步会断、延迟也会飙升。
+            if split:
+                proc_rules.extend(_domestic_rules(regex, domains))
+            proc_rules.append(f"PROCESS-NAME-REGEX,{regex},{group}")
         sub["rules"] = keep + proc_rules + extra + [f"MATCH,{str(cfg.get('default_action', 'DIRECT'))}"]
     else:
         if not any(str(r).split(",")[0].strip().upper() == "MATCH" for r in sub_rules):
