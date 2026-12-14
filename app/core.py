@@ -2,6 +2,7 @@
 import json
 import os
 import pathlib
+import re
 import subprocess
 import sys
 import time
@@ -11,6 +12,31 @@ import urllib.request
 import yaml
 
 CREATE_NO_WINDOW = 0x08000000
+
+# 订阅会把套餐信息（剩余流量 / 到期时间 / 官网）也做成「节点」条目塞进 proxies，
+# 它们有真实服务器、测速能过，于是会混进 url-test 参与排序、甚至被选中。
+_INFO_NAME_RE = re.compile(r"剩余流量|距离下次重置|套餐到期|官网[:：]|到期时间|重置剩余")
+
+
+def _is_info_proxy(name) -> bool:
+    """订阅里的套餐信息行（不是可用节点）。"""
+    return bool(_INFO_NAME_RE.search(str(name or "")))
+
+
+def _strip_info_proxies(sub: dict, log=print) -> list[str]:
+    """把套餐信息行从 proxies 与所有代理组成员里摘掉，返回被摘掉的名字。"""
+    proxies = sub.get("proxies") or []
+    drop = [str(p.get("name")) for p in proxies if _is_info_proxy(p.get("name"))]
+    if not drop:
+        return []
+    drop_set = set(drop)
+    sub["proxies"] = [p for p in proxies if str(p.get("name")) not in drop_set]
+    for g in sub.get("proxy-groups") or []:
+        members = g.get("proxies")
+        if isinstance(members, list):
+            g["proxies"] = [m for m in members if str(m) not in drop_set]
+    log(f"已剔除订阅信息行 {len(drop)} 条: {'; '.join(drop)}")
+    return drop
 
 
 def _proc_regex(name: str) -> str:
@@ -91,6 +117,8 @@ def generate_config(cfg: dict, log=print):
     sub["profile"] = prof
 
     group = str(cfg.get("proxy_group") or "节点选择")
+    # 先摘掉订阅里的套餐信息行，否则它们会进 url-test 组参与测速、被选成出口
+    _strip_info_proxies(sub, log)
     sub_rules = [str(r) for r in (sub.get("rules") or [])]
     extra = [str(r) for r in (cfg.get("extra_rules") or [])]
 
