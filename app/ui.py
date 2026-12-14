@@ -489,6 +489,7 @@ class MainWindow(QMainWindow):
         self._node_rows = {}
         self._pending_delays = 0
         self._url_masked = False
+        self._foreign_last = ""         # 上次告警过的外部系统代理；只在一个新值出现时提示一次
         self._pool = QThreadPool(self)
         self._pool.setMaxThreadCount(8)
         self._log_lines = collections.deque(maxlen=3000)
@@ -2411,8 +2412,30 @@ class MainWindow(QMainWindow):
                     f"系统代理正指向 {server}，会抢走豆包/夸克流量；"
                     "进程规则需关掉它、只走 TUN 才生效"
                 )
+                self._note_foreign_proxy(server)
+            else:
+                self._foreign_last = ""      # 收回了/关掉了，下次再被抢要重新提示
         except Exception:
             pass
+
+    def _note_foreign_proxy(self, server: str):
+        """系统代理被别家改写时，日志和托盘各提示一次（同一地址不重复刷屏）。
+
+        这种状态是静默失效：豆包/夸克从 HTTP 代理口进内核，拿不到进程名，
+        白名单和「国内域名直连」全部不命中，界面上却看不出错。
+        """
+        if server == self._foreign_last:
+            return
+        self._foreign_last = server
+        self.log(
+            f"[WARN] 系统代理被改到 {server}（不是本程序的 127.0.0.1:{self.cfg['port']}）："
+            "豆包/夸克的流量会绕开 TUN，进程规则暂时不生效"
+        )
+        if self._tray:
+            self._tray.showMessage(
+                "PigHoush Fly",
+                f"系统代理被改到 {server}，进程规则暂时不生效",
+            )
 
     # ---------------- 动作 ----------------
     def _toggle_core(self):

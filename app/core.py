@@ -205,6 +205,7 @@ class Core:
                 (work / "wintun.dll").write_bytes(dll.read_bytes())
             else:
                 raise FileNotFoundError(f"TUN 需要 wintun.dll: {dll}")
+            self._report_tun_leftover()
         self._kill_port_hogs()
         log_path = root / "logs" / f"core-{time.strftime('%Y%m%d')}.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -300,6 +301,27 @@ class Core:
                            creationflags=CREATE_NO_WINDOW, timeout=8)
             time.sleep(0.8)
 
+    def _report_tun_leftover(self) -> None:
+        """TUN 网卡还在、但没有任何内核在跑 → 可能是上次异常退出的残留，报出来。
+
+        2026-12-14 实测（gvisor + auto-route + dns-hijack，强杀内核）：Wintun 网卡
+        会随进程一起被系统回收，它带的路由一起消失，物理网卡 DNS 全程没被改动，
+        强杀后 curl 直连正常。所以这里只报告不删除——删网卡属高危动作，交给人判断。
+        """
+        name = str(self.cfg.get("tun_device") or "PigHoushTun")
+        try:
+            out = subprocess.run(["netsh", "interface", "show", "interface"],
+                                 capture_output=True, creationflags=CREATE_NO_WINDOW,
+                                 timeout=8).stdout.decode("mbcs", "ignore")
+        except Exception:                                     # noqa: BLE001
+            return
+        if name not in out:
+            return
+        self.log(
+            f"[WARN] 发现 TUN 网卡「{name}」仍然存在，可能是上次内核异常退出的残留。"
+            f"若网络不通，可在管理员命令行执行："
+            f'netsh interface set interface "{name}" admin=disable'
+        )
     def _close_log(self):
         if self._logfile:
             try:
