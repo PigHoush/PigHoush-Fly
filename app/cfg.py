@@ -3,7 +3,7 @@ import json
 import os
 import pathlib
 
-VERSION = "0.7.3"  # 与 更新日志.md 顶部一致
+VERSION = "0.7.4"  # 与 更新日志.md 顶部一致
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CONFIG_PATH = ROOT / "config.json"
@@ -67,7 +67,9 @@ DEFAULT_DOMESTIC_DOMAINS = [
     "quark.cn", "myquark.cn", "uc.cn", "ucweb.com", "alipan.com",
     # —— 通用国内基础服务（登录/推送/统计，走代理必出问题）——
     "weixin.qq.com", "qq.com", "gtimg.cn", "qpic.cn", "myqcloud.com",
-    "aliyun.com", "aliyuncs.com", "alicdn.com", "bdstatic.com", "baidu.com",
+    "aliyun.com", "aliyuncs.com", "alicdn.com", "alidns.com",
+    "taobao.com", "tmall.com", "youku.com",
+    "bdstatic.com", "baidu.com",
 ]
 
 
