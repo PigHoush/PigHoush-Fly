@@ -520,6 +520,15 @@ class MainWindow(QMainWindow):
         self._build()
         self._apply_theme(self.theme)
 
+        # 启动自检：上次被强杀/断电时，系统代理可能停在“开着但端口没人听”的状态。
+        # 那种状态一进系统就是全断网（所有读系统代理的程序 connection refused），
+        # 所以先兜掉再干别的；正常开着且端口通的话这里什么都不做。
+        try:
+            fixed = winproxy.guard_stale()
+            if fixed:
+                self.log("[FIX] " + fixed)
+        except Exception as e:                                # noqa: BLE001
+            self.log(f"[WARN] 系统代理自检失败：{e}")
         self.timer = QTimer(self)
         self.timer.setInterval(1000)
         self.timer.timeout.connect(self._tick)
@@ -2481,7 +2490,7 @@ class MainWindow(QMainWindow):
         )
         if ok != QMessageBox.Yes:
             return
-        winproxy.snapshot(self.root)
+        winproxy.snapshot(self.root, f"127.0.0.1:{self.cfg['port']}")
         winproxy.enable(f"127.0.0.1:{self.cfg['port']}")
         self.log("系统代理已设为 127.0.0.1:%s" % self.cfg["port"])
 
