@@ -67,6 +67,21 @@ def _domestic_rules(regex: str, domains: list[str], batch: int = 8) -> list[str]
     return out
 
 
+def _foreign_rules(domains: list[str], group: str) -> list[str]:
+    """「常用外网直通」：不管哪个进程访问这些域名都走节点。
+
+    git / pip / npm 这类命令行工具不是白名单进程，落到 MATCH 后只能直连，
+    被墙域名会静默失败；这里按域名前缀无条件放行，和进程无关。
+    """
+    out: list[str] = []
+    for d in domains:
+        d = str(d).strip().lstrip(".").lower()
+        if not d or "," in d:
+            continue
+        out.append(f"DOMAIN-SUFFIX,{d},{group}")
+    return out
+
+
 def generate_config(cfg: dict, log=print):
     """把订阅原文合并成内核可直接吃的 config.yaml，返回 (路径, 规则列表)。"""
     root = pathlib.Path(cfg["_root"])
@@ -130,6 +145,14 @@ def generate_config(cfg: dict, log=print):
                 if any(p.upper() in ("REJECT", "REJECT-DROP") for p in parts[2:]):
                     keep.append(rule)
         proc_rules = []
+        # 白名单进程的「先放行」例外：订阅里的广告规则会连坐它们的统计/短链域名，
+        # 被 REJECT 之后客户端会一直重试（实测豆包一天在 dig.bdurl.net 上重试十万次），
+        # 所以这几条必须排在 REJECT 之前。
+        exc_rules = []
+        for raw in cfg.get("reject_exceptions") or []:
+            d = str(raw).strip().lstrip(".").lower()
+            if d and "," not in d:
+                exc_rules.append(f"DOMAIN-SUFFIX,{d},DIRECT")
         split = bool(cfg.get("split_domestic"))
         domains = [str(d).strip().lstrip(".").lower()
                    for d in (cfg.get("domestic_domains") or []) if str(d).strip()]
@@ -146,8 +169,22 @@ def generate_config(cfg: dict, log=print):
             # 否则同步会断、延迟也会飙升。
             if split:
                 proc_rules.extend(_domestic_rules(regex, domains))
+            # 这个进程的 UDP 一律直连：QUIC / STUN / NTP 走节点的 UDP 转发不稳，
+            # 实时通道（权限确认、语音、同步）断掉的表现就是「点了没反应」。
+            if cfg.get("udp_direct"):
+                proc_rules.append(f"AND,((NETWORK,udp),(PROCESS-NAME-REGEX,{regex})),DIRECT")
+            # 落到国内 IP 的也别送出国：NTP、国内 CDN、回源都靠这条兜住。
+            if cfg.get("geoip_direct"):
+                proc_rules.append(f"AND,((PROCESS-NAME-REGEX,{regex}),(GEOIP,CN)),DIRECT")
             proc_rules.append(f"PROCESS-NAME-REGEX,{regex},{group}")
-        sub["rules"] = keep + proc_rules + extra + [f"MATCH,{str(cfg.get('default_action', 'DIRECT'))}"]
+        # 常用外网直通放在进程规则之后、MATCH 之前：它按域名生效，
+        # 补的是「白名单进程之外的工具」（git / pip / npm / 命令行）。
+        foreign_rules = []
+        if cfg.get("foreign_passthrough"):
+            fdoms = cfg.get("foreign_domains") or []
+            foreign_rules = _foreign_rules(fdoms, group)
+        sub["rules"] = (exc_rules + keep + proc_rules + foreign_rules + extra
+                        + [f"MATCH,{str(cfg.get('default_action', 'DIRECT'))}"])
     else:
         if not any(str(r).split(",")[0].strip().upper() == "MATCH" for r in sub_rules):
             sub["rules"] = sub_rules + [f"MATCH,{group}"]

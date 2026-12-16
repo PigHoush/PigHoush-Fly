@@ -149,8 +149,8 @@ PigHoush Fly\
 
 ## 策略说明
 
-- **严格白名单**（默认）：规则列表 = 订阅里的 REJECT 类规则（保留广告拦截）+ 每个白名单进程一条 `PROCESS-NAME-REGEX,(?i)^stem(\.exe)?$` + `MATCH,DIRECT`。
-  结果：TUN 入站下只有勾选的 exe 走代理，其它程序即使进了虚拟网卡也判 DIRECT；黑名单类 REJECT 规则仍然生效。
+- **严格白名单**（默认）：规则列表 = 订阅里的 REJECT 类规则（保留广告拦截）+ 每个白名单进程一条 `PROCESS-NAME-REGEX,(?i)^stem(\.exe)?$` + 「常用外网直通」的一批 `DOMAIN-SUFFIX,…,节点选择` + `MATCH,DIRECT`。
+  结果：TUN 入站下只有勾选的 exe 走代理，其它程序即使进了虚拟网卡也判 DIRECT；黑名单类 REJECT 规则仍然生效。git / pip / npm 这类命令行工具靠「常用外网直通」的域名规则走节点，不必把自己加进白名单。
 - **透传订阅**：完全按订阅的规则分流，白名单不生效。
 
 ### 订阅信息行剔除（0.7.3）
@@ -172,10 +172,44 @@ AND,((PROCESS-NAME-REGEX,(?i)^Doubao(\.exe)?$),(OR,((DOMAIN-SUFFIX,doubao.com),(
 PROCESS-NAME-REGEX,(?i)^Doubao(\.exe)?$,节点选择
 ```
 
-- 域名按 8 个一批塞进 `OR`，37 个默认域名 → 5 条/进程。
+- 域名按 8 个一批塞进 `OR`，46 个默认域名 → 6 条/进程。
 - 域名表在 `config.json` 的 `domestic_domains`，留空用内置默认表（字节系 + 夸克/UC + 通用国内基础服务）。改了表要「重载规则」。
-- 默认表只覆盖服务端域名后缀，不解 IP 地理；新的国内服务要自己加。
+- 默认表只覆盖服务端域名后缀，不解 IP 地理；新的国内服务要自己加，或者直接开下面的「国内 IP 直连」。
 - **必须开 TUN**：HTTP 代理口入站拿不到进程名，这批规则一条都不会命中。
+
+### UDP 与国内 IP 直连（`udp_direct` / `geoip_direct`，0.7.7）
+
+进程兜底那条规则管的是整个进程，不区分 TCP / UDP，也不区分目的地。结果是白名单进程的 QUIC、STUN、NTP 全被送出国——节点 UDP 转发不稳，实时通道（权限确认、语音、同步）就断成「点了没反应」，NTP 走节点还会把本机时钟带偏。
+
+两个开关（默认都开，界面在「国内域名直连」下面）各给每个白名单进程补一条规则，都排在进程兜底之前：
+
+```
+AND,((NETWORK,udp),(PROCESS-NAME-REGEX,(?i)^Doubao(\.exe)?$)),DIRECT
+AND,((PROCESS-NAME-REGEX,(?i)^Doubao(\.exe)?$),(GEOIP,CN)),DIRECT
+```
+
+- 最终的进程规则顺序：`国内域名 AND` → `UDP AND` → `国内 IP AND` → `进程兜底走节点`。
+- `geoip_direct` 首次启动会让内核下载 GeoIP 库（约 3 秒），之后走本地缓存。
+- 另有一个「先放行」名单 `reject_exceptions`（默认 `["bdurl.net"]`）：订阅里的广告规则会把字节的短链统计域拦掉，客户端在被拒域名上死循环重试，这几条 `DOMAIN-SUFFIX,…,DIRECT` 排在整个规则表第 0 位。
+
+### 常用外网直通（`foreign_passthrough`，0.7.5）
+
+白名单是进程维度的，`git.exe`、`python.exe`、`node.exe` 只要没勾上，落到 `MATCH,DIRECT` 就是裸连——`github.com` 这种被墙域名会**静默失败**，报错只显示 `Empty reply from server` / `TLS connect error`，看不出是分流没放行。
+
+打开 `foreign_passthrough`（默认开，界面是白名单卡下「常用外网直通（N 个域名 → 节点）」+ 右边「编辑域名…」）后，会给每个域名出一条与进程无关的规则：
+
+```
+DOMAIN-SUFFIX,github.com,节点选择
+DOMAIN-SUFFIX,pypi.org,节点选择
+```
+
+- 默认 23 条：GitHub 系（github.com / githubusercontent.com / githubassets.com / github.io / ghcr.io / github.dev）、GitLab、Bitbucket、pip（pypi.org / pythonhosted.org / python.org）、npm（npmjs.org / npmjs.com / nodejs.org / yarnpkg.com / pnpm.io）、Hugging Face、Docker Hub、crates.io、proxy.golang.org。
+- 点「编辑域名…」弹出的多行框直接改：一行一个后缀，`#` 开头当注释，空行/带逗号或空格的坏行会被丢掉；**全清空保存 = 回落到内置默认表**，不会把规则清成 0 条。
+- 域名表落在 `config.json` 的 `foreign_domains`，开关落在 `foreign_passthrough`；改完点「重载规则」生效。
+- 规则顺序：`REJECT 类` → `进程内分流的 AND 直连` → `进程走代理` → `外网直通域名` → `MATCH,DIRECT`。也就是说豆包/夸克自己的国内域名仍先命中直连，不会被这批域名规则抢走。
+- 关掉这颗开关就回到纯白名单行为（只有勾选的进程走代理），适合想严格锁流量的场景。
+
+`config.json` 的默认白名单已补 `git.exe`、`node.exe`（git 与 npm 本体）。`python.exe` 没有默认加：它同时跑 ComfyUI / Tela 这类本地服务，整个进程扔到境外节点会连本地和国内镜像一起绕，pip 的需求由 `pypi.org` / `pythonhosted.org` 两条域名规则覆盖。真要连 python 一起走代理，在进程列表里自己勾。
 
 白名单支持两种写法：`xxx.exe`（进程名，覆盖带/不带 `.exe` 两种写法）、`re:^firefox`（正则，原样落成 `PROCESS-NAME-REGEX`）。
 
@@ -186,7 +220,7 @@ PROCESS-NAME-REGEX,(?i)^Doubao(\.exe)?$,节点选择
 1. 双击 `PigHoush Fly.exe`。`config.json` 里 `tun` 为 `true` 时弹一次 UAC，同意即可；关掉 TUN 就不弹
 2. **订阅页**：粘机场的 Clash/mihomo 链接 →「导入并启用」（后台下载，不卡界面，下载中按钮变灰）
 3. **节点页**：选策略组 →「测速整组」→ 双击延迟最低的那个切过去
-4. 「刷新进程」→ 勾上要放行的（默认已带 `Doubao.exe`、`quark.exe`）
+4. 「刷新进程」→ 勾上要放行的（默认已带 `Doubao.exe`、`quark.exe`、`git.exe`、`node.exe`）；`git` / `pip` / `npm` 想走节点不必勾进程，「常用外网直通」的域名规则已经覆盖
 5. 点「启动内核」→ 状态变绿，网卡 `PigHoushTun` 出现
 6. 需要整机接管系统代理时点「设为系统代理」；不想要了点「还原系统代理」
 7. 改完白名单点「重载规则」（走重启内核语义，0.2–0.3 s）

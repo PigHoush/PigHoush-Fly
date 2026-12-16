@@ -786,6 +786,49 @@ class MainWindow(QMainWindow):
         self.cb_splitdom.setChecked(bool(self.cfg.get("split_domestic")))
         self.cb_splitdom.stateChanged.connect(self._toggle_splitdom)
         wl.layout_.addWidget(self.cb_splitdom)
+
+        # 白名单进程的 UDP 与国内 IP 直连。
+        # 节点的 UDP 转发不稳，QUIC / STUN / NTP 一走节点，实时通道（权限确认、语音、
+        # 同步）就断成「点了没反应」，NTP 还会把本机时钟带偏。
+        self.cb_udp = QCheckBox("白名单进程的 UDP 也直连（QUIC / STUN / NTP）")
+        self.cb_udp.setToolTip(
+            "勾上：白名单进程发出的 UDP 一律直连，只有 TCP 的境外目的地才走节点。\n"
+            "关掉：UDP 跟着进程兜底规则走节点，实时通道掉线的老问题会回来。\n"
+            "开关落 config.json 的 udp_direct。"
+        )
+        self.cb_udp.setChecked(bool(self.cfg.get("udp_direct", True)))
+        self.cb_udp.stateChanged.connect(self._toggle_udp)
+        wl.layout_.addWidget(self.cb_udp)
+
+        self.cb_geo = QCheckBox("白名单进程访问国内 IP 也直连")
+        self.cb_geo.setToolTip(
+            "勾上：白名单进程连到国内 IP（NTP、国内 CDN、回源）走直连，不送出国。\n"
+            "按 IP 归属判断，域名表没覆盖到的国内服务也能兜住。\n"
+            "开关落 config.json 的 geoip_direct。"
+        )
+        self.cb_geo.setChecked(bool(self.cfg.get("geoip_direct", True)))
+        self.cb_geo.stateChanged.connect(self._toggle_geo)
+        wl.layout_.addWidget(self.cb_geo)
+
+        # 常用外网直通：按域名走节点，跟进程无关。
+        # git / pip / npm 不是白名单进程，没有这一条它们会落到 MATCH,DIRECT 静默失败。
+        frow = QHBoxLayout()
+        self.cb_foreign = QCheckBox("")
+        self.cb_foreign.setToolTip(
+            "勾上：下面的外网域名不管哪个程序在访问（git / pip / npm / 浏览器 / 命令行）都走节点。\n"
+            "关掉就回到「只有白名单进程走代理」，其它程序碰到被墙域名会直连失败。\n"
+            "域名表点右边「编辑域名…」改，一行一个（写后缀，如 github.com）。"
+        )
+        self.cb_foreign.setChecked(bool(self.cfg.get("foreign_passthrough", True)))
+        self.cb_foreign.stateChanged.connect(self._toggle_foreign)
+        frow.addWidget(self.cb_foreign, 1)
+        self.btn_foreign = QPushButton("编辑域名…")
+        self.btn_foreign.setObjectName("ghost")
+        self.btn_foreign.setToolTip("一行一个域名后缀；留空保存 = 用内置默认表")
+        self.btn_foreign.clicked.connect(self._edit_foreign_domains)
+        frow.addWidget(self.btn_foreign)
+        wl.layout_.addLayout(frow)
+        self._sync_foreign_label()
         outer.addWidget(wl, 1)
 
         # 状态卡
@@ -2370,6 +2413,63 @@ class MainWindow(QMainWindow):
         self.cfg["split_domestic"] = on
         C.save(self.cfg)
         self.log("国内域名直连：" + ("开（进程内分流）" if on else "关（白名单进程全走代理）"))
+
+    def _toggle_udp(self):
+        on = bool(self.cb_udp.isChecked())
+        self.cfg["udp_direct"] = on
+        C.save(self.cfg)
+        self.log("白名单进程 UDP 直连：" + (
+            "开（QUIC / STUN / NTP 出国改直连，实时通道不再被节点 UDP 掐断）"
+            if on else "关（UDP 跟随进程兜底走节点）"
+        ))
+
+    def _toggle_geo(self):
+        on = bool(self.cb_geo.isChecked())
+        self.cfg["geoip_direct"] = on
+        C.save(self.cfg)
+        self.log("国内 IP 直连：" + (
+            "开（按 IP 归属判断，域名表没覆盖到的国内服务也兜住）"
+            if on else "关（只按域名表直连）"
+        ))
+
+    # ---- 常用外网直通 ----
+    def _sync_foreign_label(self):
+        n = len(self.cfg.get("foreign_domains") or [])
+        self.cb_foreign.setText(f"常用外网直通（{n} 个域名 → 节点）")
+
+    def _toggle_foreign(self):
+        on = bool(self.cb_foreign.isChecked())
+        self.cfg["foreign_passthrough"] = on
+        C.save(self.cfg)
+        self.log("常用外网直通：" + (
+            "开（按域名放行，git / pip / npm 等非白名单程序也能走节点）"
+            if on else "关（回到只有白名单进程走代理）"
+        ))
+
+    def _edit_foreign_domains(self):
+        """域名表直接给多行文本框改：一行一个后缀，留空 = 内置默认表。"""
+        cur = "\n".join(self.cfg.get("foreign_domains") or [])
+        text, ok = QInputDialog.getMultiLineText(
+            self, "常用外网直通 · 编辑域名",
+            "一行一个域名后缀（如 github.com、pypi.org）；\n"
+            "留空保存 = 用内置默认表：", cur)
+        if not ok:
+            return
+        items, seen = [], set()
+        for line in text.splitlines():
+            d = line.strip().lstrip(".").lower()
+            if not d or d.startswith("#") or "," in d or " " in d:
+                continue
+            if d not in seen:
+                seen.add(d)
+                items.append(d)
+        if not items:
+            items = list(C.DEFAULT_FOREIGN_DOMAINS)
+            self.log(f"域名表留空，回落到内置默认表（{len(items)} 条）")
+        self.cfg["foreign_domains"] = items
+        C.save(self.cfg)
+        self._sync_foreign_label()
+        self.log(f"外网直通域名更新（{len(items)} 条）；点「重载规则」生效")
 
     def _add_manual(self):
         name = self.new_name.text().strip().lower()
