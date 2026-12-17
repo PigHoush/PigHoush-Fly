@@ -82,6 +82,11 @@ def _foreign_rules(domains: list[str], group: str) -> list[str]:
     return out
 
 
+# 固定直连域名：不属于国内站点，但经境外节点没有任何收益，只会白白多一条跨境连接。
+# edge.microsoft.com 是豆包内嵌 WebView 的连通性探测，实测每次一条出境连接。
+FIXED_DIRECT_DOMAINS = ("edge.microsoft.com",)
+
+
 def generate_config(cfg: dict, log=print):
     """把订阅原文合并成内核可直接吃的 config.yaml，返回 (路径, 规则列表)。"""
     root = pathlib.Path(cfg["_root"])
@@ -156,6 +161,18 @@ def generate_config(cfg: dict, log=print):
         split = bool(cfg.get("split_domestic"))
         domains = [str(d).strip().lstrip(".").lower()
                    for d in (cfg.get("domestic_domains") or []) if str(d).strip()]
+        # —— 国内兜底直连（0.7.8）——
+        # 上面那份域名表是枚举式的，漏一个就把这次请求甩到境外节点；授权、登录、
+        # 埋点这类一次性新域名最容易踩，而它们恰恰对首包延迟最敏感。
+        # 这里用订阅自带的 cn / cn-ip 规则集兜一层：国内域名与国内 IP 先判直连，
+        # 剩下的目的地才按进程走节点。规则集缺失时自动退回原行为。
+        providers = sub.get("rule-providers") or {}
+        cn_rules: list[str] = []
+        if split and "cn" in providers:
+            cn_rules.append("RULE-SET,cn,DIRECT")
+        if cfg.get("geoip_direct") and "cn-ip" in providers:
+            cn_rules.append("RULE-SET,cn-ip,DIRECT")
+        fixed_rules = [f"DOMAIN-SUFFIX,{d},DIRECT" for d in FIXED_DIRECT_DOMAINS]
         for item in cfg.get("whitelist") or []:
             name = str(item).strip()
             if not name:
@@ -183,7 +200,7 @@ def generate_config(cfg: dict, log=print):
         if cfg.get("foreign_passthrough"):
             fdoms = cfg.get("foreign_domains") or []
             foreign_rules = _foreign_rules(fdoms, group)
-        sub["rules"] = (exc_rules + keep + proc_rules + foreign_rules + extra
+        sub["rules"] = (exc_rules + keep + cn_rules + fixed_rules + proc_rules + foreign_rules + extra
                         + [f"MATCH,{str(cfg.get('default_action', 'DIRECT'))}"])
     else:
         if not any(str(r).split(",")[0].strip().upper() == "MATCH" for r in sub_rules):
