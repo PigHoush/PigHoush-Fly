@@ -3,7 +3,7 @@ import json
 import os
 import pathlib
 
-VERSION = "0.7.8"  # 与 更新日志.md 顶部一致
+VERSION = "0.7.9"  # 与 更新日志.md 顶部一致
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CONFIG_PATH = ROOT / "config.json"

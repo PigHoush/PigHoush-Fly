@@ -25,11 +25,17 @@ using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 
 internal static class Program
 {
     private const uint MB_ICONERROR = 0x00000010;
     private const int ERROR_CANCELLED = 1223;
+
+    // Single-instance lock. Must match _MUTEX_NAME in app\main.pyw.
+    // The holder is the python process, never this launcher: we return
+    // immediately after Process.Start, so anything we create dies with us.
+    private const string MutexName = "Local\\PigHoushFly-SingleInstance";
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int MessageBoxW(IntPtr hWnd, string text, string caption, uint type);
@@ -63,6 +69,32 @@ internal static class Program
         {
             using (WindowsIdentity id = WindowsIdentity.GetCurrent())
                 return new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static bool AlreadyRunning()
+    {
+        try
+        {
+            // OpenExisting throws when no instance is alive. Opening (and closing)
+            // does not take ownership, so the real instance keeps the lock.
+            using (Mutex m = Mutex.OpenExisting(MutexName))
+            {
+                return true;
+            }
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // Owned by an elevated instance (config tun=true) while we are not.
+            return true;
+        }
+        catch (WaitHandleCannotBeOpenedException)
+        {
+            return false;
         }
         catch
         {
@@ -119,6 +151,29 @@ internal static class Program
                         "Restore runtime\\python or fix the 'python' value in config.json.",
                         "PigHoush Fly", MB_ICONERROR);
             return 1;
+        }
+
+        // Single instance short-circuit. This runs before the elevation branch on
+        // purpose: a redundant double-click while Fly is up costs no UAC prompt,
+        // it just pops one message from python and returns.
+        if (AlreadyRunning())
+        {
+            try
+            {
+                ProcessStartInfo tip = new ProcessStartInfo(py, script + " --already-running")
+                {
+                    WorkingDirectory = root,
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    WindowStyle = ProcessWindowStyle.Hidden
+                };
+                Process.Start(tip);
+            }
+            catch
+            {
+                // the tip is best effort; never hold the caller hostage
+            }
+            return 0;
         }
 
         bool needAdmin = Grab(cfg, "\"tun\"\\s*:\\s*(true|false)")
