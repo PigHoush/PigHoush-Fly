@@ -1419,6 +1419,7 @@ class MainWindow(QMainWindow):
             self._tray.showMessage(
                 "订阅已自动更新",
                 (note + "；点「重载规则」生效") if note else "点「重载规则」生效",
+                QSystemTrayIcon.Information,
                 6000,
             )
         self.log("自动更新只换了订阅文件；要内核生效点「重载规则」")

@@ -86,6 +86,15 @@ def _foreign_rules(domains: list[str], group: str) -> list[str]:
 # edge.microsoft.com 是豆包内嵌 WebView 的连通性探测，实测每次一条出境连接。
 FIXED_DIRECT_DOMAINS = ("edge.microsoft.com",)
 
+# 固定拦截：与业务无关、只会白占连接槽的目的地。
+# NVIDIA Overlay.exe 每 5 秒向 optimizationguide-pa.googleapis.com 连一轮（一轮 15 个
+# 解析结果全部超时，日志里刷满 warning）。用进程名限定，只拦它这一路——同一个域名
+# 浏览器也可能用到，不按域名一刀切。
+FIXED_REJECT_RULES = (
+    "AND,((PROCESS-NAME-REGEX,(?i)^NVIDIA Overlay(\\.exe)?$)"
+    ",(DOMAIN-SUFFIX,optimizationguide-pa.googleapis.com)),REJECT",
+)
+
 
 def generate_config(cfg: dict, log=print):
     """把订阅原文合并成内核可直接吃的 config.yaml，返回 (路径, 规则列表)。"""
@@ -109,7 +118,9 @@ def generate_config(cfg: dict, log=print):
     sub["log-level"] = str(cfg.get("log_level") or "info")   # 界面可切，排查规则时用 debug
     sub["external-controller"] = f"127.0.0.1:{cport}"
     sub["secret"] = str(cfg.get("secret") or "")
-    sub["find-process-mode"] = "always"
+    # strict：只在遇到 PROCESS-NAME 规则时才去查进程。always 是每条连接都查一次，
+    # 本机豆包单日四千多条连接，白花这份开销，而规则结果完全一样。
+    sub["find-process-mode"] = "strict"
     sub["ipv6"] = True
     tun = sub.get("tun") or {}
     # TUN 入站：只有当 config.json 里 tun=true 时才开。
@@ -118,19 +129,38 @@ def generate_config(cfg: dict, log=print):
     if cfg.get("tun"):
         tun.update({
             "enable": True,
-            "stack": "gvisor",
+            # mixed = TCP 走系统栈、UDP 仍走 gvisor。纯 gvisor 要自己实现完整 TCP，
+            # 长连接（豆包那条 wss）和大响应（切对话拉历史）容易卡在重传上。
+            "stack": "mixed",
             "device": str(cfg.get("tun_device") or "PigHoushTun"),
             "auto-route": True,
             "auto-detect-interface": True,
             "dns-hijack": ["any:53"],
-            "mtu": 9000,
+            # 9000 只是内核默认的"越大越好"，真实链路是 1500，大包要靠 PMTUD 收敛，
+            # IPv6 路径上收敛不好就会偶发卡住几秒。
+            "mtu": 1500,
         })
         dns = sub.get("dns") or {}
         dns["enable"] = True
+        # 国内域名（尤其豆包/字节系）不给 fake-ip：它们整条走直连，再套一层假地址
+        # 只会让客户端把 198.18.x 存进连接池，重连时多付一次解析往返。
+        filt = [str(x) for x in (dns.get("fake-ip-filter") or [])]
+        for raw in (cfg.get("domestic_domains") or []):
+            d = str(raw).strip().lstrip(".").lower()
+            if d and f"+.{d}" not in filt:
+                filt.append(f"+.{d}")
+        dns["fake-ip-filter"] = filt
         sub["dns"] = dns
     else:
         tun["enable"] = False
     sub["tun"] = tun
+    # QUIC 嗅探只是为了按域名分流而拆 QUIC Initial；本机 UDP 已整条直连，
+    # 这份解析只剩开销，去掉（HTTP/TLS 嗅探保留）。
+    sn = sub.get("sniffer") or {}
+    sniff = sn.get("sniff") or {}
+    if isinstance(sniff, dict) and sniff.pop("QUIC", None) is not None:
+        sn["sniff"] = sniff
+        sub["sniffer"] = sn
     prof = sub.get("profile") or {}
     prof["store-selected"] = True
     prof["store-fake-ip"] = False
@@ -173,6 +203,8 @@ def generate_config(cfg: dict, log=print):
         if cfg.get("geoip_direct") and "cn-ip" in providers:
             cn_rules.append("RULE-SET,cn-ip,DIRECT")
         fixed_rules = [f"DOMAIN-SUFFIX,{d},DIRECT" for d in FIXED_DIRECT_DOMAINS]
+        # 固定拦截排在直连之前：REJECT 是终点动作，放后面就没机会命中了。
+        fixed_reject = list(FIXED_REJECT_RULES)
         for item in cfg.get("whitelist") or []:
             name = str(item).strip()
             if not name:
@@ -200,7 +232,8 @@ def generate_config(cfg: dict, log=print):
         if cfg.get("foreign_passthrough"):
             fdoms = cfg.get("foreign_domains") or []
             foreign_rules = _foreign_rules(fdoms, group)
-        sub["rules"] = (exc_rules + keep + cn_rules + fixed_rules + proc_rules + foreign_rules + extra
+        sub["rules"] = (exc_rules + keep + cn_rules + fixed_rules + fixed_reject + proc_rules
+                        + foreign_rules + extra
                         + [f"MATCH,{str(cfg.get('default_action', 'DIRECT'))}"])
     else:
         if not any(str(r).split(",")[0].strip().upper() == "MATCH" for r in sub_rules):
