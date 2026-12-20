@@ -696,7 +696,7 @@ class MainWindow(QMainWindow):
         row_sp.addStretch(1)
         ctl.layout_.addLayout(row_sp)
 
-        # 出站模式（对齐 FlClash）+ 开机自启
+        # 出站模式（对齐同类工具）+ 开机自启
         row3 = QHBoxLayout()
         row3.addWidget(QLabel("出站模式"))
         self.cb_mode = QComboBox()
@@ -1474,7 +1474,7 @@ class MainWindow(QMainWindow):
         self._load_nodes()
 
 
-    # ---------------- 连接页（对齐 FlClash 的实时连接） ----------------
+    # ---------------- 连接页（对齐同类工具的实时连接） ----------------
     def _build_connections_page(self):
         page = QWidget()
         outer = QVBoxLayout(page)
@@ -2610,7 +2610,7 @@ class MainWindow(QMainWindow):
         ok = QMessageBox.question(
             self, "改写系统代理",
             f"将把 Windows 系统代理指向 127.0.0.1:{self.cfg['port']}。\n"
-            "如果 FlClash 等其它代理软件正在用系统代理，会被覆盖。继续？",
+            "如果其它代理软件正在用系统代理，会被覆盖。继续？",
         )
         if ok != QMessageBox.Yes:
             return
@@ -2630,7 +2630,7 @@ class MainWindow(QMainWindow):
             ok = QMessageBox.question(
                 self, "没有备份可还原",
                 f"本程序没改过系统代理，但系统代理现在是开着的（{cur}）。\n"
-                "这多半来自 FlClash 等其它软件。\n\n要先把它关掉吗？",
+                "这多半来自别的软件。\n\n要先把它关掉吗？",
             )
             if ok != QMessageBox.Yes:
                 return

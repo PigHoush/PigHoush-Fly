@@ -4,7 +4,7 @@ r"""进程中文名：开始菜单快捷方式 → 卸载注册表 → exe 版�
 - 开始菜单 lnk 的名字最贴用户认知（`quark.exe` → 夸克网盘、`qqpcsoftmgr.exe` → 软件管理），
   但只覆盖装过快捷方式的软件，绿色版没有；
 - 卸载注册表的 DisplayName / DisplayIcon 覆盖国产软件的中文名（安装型都有），绿色软件没有；
-- exe 自身的版本资源人人都有，但一半是英文（Quark / Doubao / FlClash）或干脆等于文件名
+- exe 自身的版本资源人人都有，但一半是英文（不少中文应用给的是英文名）或干脆等于文件名
   （unins000.exe → Setup/Uninstall），所以它排最后。
 
 结果落在 `runtime\appnames.json`，按「exe 完整路径（小写）」索引，7 天重建一次。
@@ -251,7 +251,7 @@ def _clean(name: str, exe: str) -> str:
         stem = stem[:-4]
     if low in _USELESS or low == stem or low == exe.lower():
         return ""
-    # 「FlClash 版本 0.8.96+2026081701」这类尾巴对认应用没帮助
+    # 「某应用 版本 0.8.96+2026081701」这类尾巴对认应用没帮助
     m = re.match(r"^(.{2,40}?)\s*版本[\s\d].*$", n)
     if m:
         n = m.group(1).strip()

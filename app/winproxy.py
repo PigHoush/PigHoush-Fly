@@ -138,14 +138,14 @@ def restore(root: pathlib.Path) -> str:
     p = root / "runtime" / "system_proxy_backup.json"
     if not p.exists():
         # 没有备份 = 本程序从没改过系统代理。此时不能去 disable()：
-        # 那会把 FlClash 等其它软件设的系统代理一并关掉，退出后直接断网。
+        # 那会把别的软件设的系统代理一并关掉，退出后直接断网。
         return "没有备份：本程序没改过系统代理，保持原样"
     bak = json.loads(p.read_text(encoding="utf-8"))
     on = int(bak.get("ProxyEnable") or 0)
     srv = bak.get("ProxyServer")
     note = ""
     if on == 1 and srv:
-        # 要回写的代理如果本机端口已经没人听（比如备份时 FlClash 正开着，
+        # 要回写的代理如果本机端口已经没人听（比如备份时别的代理软件正开着，
         # 现在早退了），回写等于把断网状态还原回来 —— 这种情况直接关掉。
         targets = [(h, pt) for h, pt in parse_proxy(srv) if is_loopback(h)]
         if targets and not any(port_alive(h, pt) for h, pt in targets):

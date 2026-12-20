@@ -54,7 +54,7 @@ def download_full(url: str, timeout: int = 40) -> dict:
     """下载订阅原文，并把响应头里的流量信息一起带回来。
 
     默认走系统代理（urllib 在 Windows 会读注册表里的代理设置），
-    所以 FlClash 的系统代理开着时，墙外的订阅地址也能拿到。
+    所以本机系统代理指向可用出口时，墙外的订阅地址也能拿到。
 
     返回 {"text": 原文, "userinfo": {upload/download/total/expire} 或 {}}
     """
@@ -78,7 +78,7 @@ def download_full(url: str, timeout: int = 40) -> dict:
     except urllib.error.HTTPError as e:
         raise SubsError(f"下载失败：HTTP {e.code} {e.reason}") from e
     except urllib.error.URLError as e:
-        raise SubsError(f"下载失败：{e.reason}（可先让 FlClash 开着系统代理再试）") from e
+        raise SubsError(f"下载失败：{e.reason}（可先确认本机系统代理可用再试）") from e
     except Exception as e:
         raise SubsError(f"下载失败：{e}") from e
     if not raw:

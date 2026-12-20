@@ -465,7 +465,7 @@ class Core:
         except Exception:
             return []
 
-    # ---------- 运行态控制（对齐 FlClash 的基础项） ----------
+    # ---------- 运行态控制（对齐同类工具的基础项） ----------
     MODES = ("rule", "global", "direct")
 
     def get_mode(self) -> str:
