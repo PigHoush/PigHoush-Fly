@@ -16,3 +16,6 @@ _upstream/
 
 # 本机生成的启动快捷方式（内含绝对路径，换机器就失效；launch.vbs 才是真入口）
 PigHoush Fly.lnk
+
+# 本地运维小工具（推代码时的通道脚本等），不入库
+_tools/
