@@ -1,10 +1,24 @@
 # PigHoush Fly
 
+[![platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4.svg)](#)
+[![Python](https://img.shields.io/badge/python-3.13-3776AB.svg)](runtime/)
+[![PySide6](https://img.shields.io/badge/UI-PySide6%20Qt6-41CD52.svg)](#)
+[![kernel](https://img.shields.io/badge/kernel-mihomo%20v1.19.34-6E56CF.svg)](https://github.com/MetaCubeX/mihomo)
+[![license](https://img.shields.io/badge/license-MIT-3DA639.svg)](LICENSE)
+
 自用轻量代理壳。**只做壳，不做内核** —— 内核是官方的 [mihomo](https://github.com/MetaCubeX/mihomo)（MIT），我们负责把订阅转成内核配置、按进程放行、托盘开关。
 
 原名 `PigHoush Proxy`，2026-12-09 改名 **Fly**（工程目录、界面、窗口标题、托盘一并改；内核、配置项、环境变量前缀 `PIGPROXY_*` 保持不变，老脚本还能用）。
 
 ## 界面（对齐 `_PigHoush UI 基座`）
+
+<img src="docs/screenshots/ui-overview-dark.png" width="100%">
+
+概览页：左边是放行白名单（只有勾选的进程走代理），右边是活跃连接与近 60 秒速率曲线，底部运行日志实时跟内核。
+
+<img src="docs/screenshots/ui-nodes.png" width="100%">
+
+节点页：订阅解析出来的节点清单，支持搜索、隐藏信息节点、测速整组、每 15 分钟自动刷新。
 
 深色基准照基座四件套的色板来，不自己另起一套：
 
