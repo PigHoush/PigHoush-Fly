@@ -120,6 +120,12 @@ def style_for(theme: str = "dark") -> str:
 
 STYLE = style_for("dark")
 MODE_LABEL = {"rule": "规则", "global": "全局", "direct": "直连"}
+# 托盘里那一条自启勾选的文案，按系统里的真实状态走（不跟 config.json 走，配置可能和实况不一致）
+RUNLOGIN_TRAY_TEXT = {
+    "none": "开机自启",
+    "run": "开机自启（普通·不带 TUN）",
+    "task": "开机自启（计划任务·带 TUN）",
+}
 
 ASSETS = pathlib.Path(__file__).resolve().parent / "assets"
 
@@ -1881,10 +1887,7 @@ class MainWindow(QMainWindow):
         except Exception as e:
             self.log(f"[ERR] 开机自启设置失败: {e}")
             QMessageBox.warning(self, "开机自启设置失败", str(e))
-            real = autostart.mode()
-            i = self.cb_runlogin.findData(real)
-            self.cb_runlogin.setCurrentIndex(i if i >= 0 else 0)
-            mode = real
+        mode = self._sync_runlogin()      # 下拉与托盘勾选一起对齐系统真实状态
         self.cfg["run_at_login"] = mode
         C.save(self.cfg)
 
@@ -2241,6 +2244,28 @@ class MainWindow(QMainWindow):
             self._tray_mode_menu.addAction(act)
             self._tray_mode_acts[key] = act
 
+        # 开机自启：托盘里直接勾，不用开主窗口。勾上走计划任务（最高权限、开机即带 TUN）
+        self.act_runlogin = QAction("开机自启", self)
+        self.act_runlogin.setCheckable(True)
+        self.act_runlogin.setToolTip(
+            "勾上：改计划任务自启，开机即是管理员，TUN 直接可用。\n"
+            "取消：注册表 Run 值与计划任务一起拆掉。\n"
+            "建计划任务要管理员权限，失败不会偷偷降级成普通自启（那样 TUN 起不来）。"
+        )
+        self.act_runlogin.triggered.connect(self._toggle_runlogin_from_tray)
+        menu.addAction(self.act_runlogin)
+
+        # 启动即自动起内核：就是 config.json 的 autostart，原来只能手改配置
+        self.act_core_auto = QAction("启动即自动起内核", self)
+        self.act_core_auto.setCheckable(True)
+        self.act_core_auto.setToolTip(
+            "勾上：Fly 一启动（含开机自启拉起的那份）就自动启动内核，不用再点「启动内核」。\n"
+            "取消：启动后停在内核停止状态，等手动启动。\n"
+            "只影响以后启动，不会立刻起停当前内核。"
+        )
+        self.act_core_auto.triggered.connect(self._toggle_core_auto_from_tray)
+        menu.addAction(self.act_core_auto)
+
         self.act_sysproxy = QAction("设为系统代理", self)
         self.act_sysproxy.setCheckable(True)
         self.act_sysproxy.triggered.connect(self._toggle_sysproxy_from_tray)
@@ -2285,6 +2310,22 @@ class MainWindow(QMainWindow):
         for key, act in getattr(self, "_tray_mode_acts", {}).items():
             act.setChecked(key == mode)
             act.setEnabled(running)
+
+        # 自启勾：状态从系统回读（计划任务 / Run 键两边都看），文案跟着真实模式走，
+        # 不认 config.json —— 手工删过任务时配置会和实况对不上
+        try:
+            real_login = autostart.mode()
+        except Exception:                                  # noqa: BLE001
+            real_login = "none"
+        self.act_runlogin.blockSignals(True)
+        self.act_runlogin.setChecked(real_login != "none")
+        self.act_runlogin.setText(RUNLOGIN_TRAY_TEXT.get(real_login, "开机自启"))
+        self.act_runlogin.blockSignals(False)
+
+        # 启动即自动起内核：纯配置项，和系统状态无关，认 config.json 就行
+        self.act_core_auto.blockSignals(True)
+        self.act_core_auto.setChecked(bool(self.cfg.get("autostart")))
+        self.act_core_auto.blockSignals(False)
 
         pointed = False
         try:
@@ -2344,6 +2385,66 @@ class MainWindow(QMainWindow):
             self.log(f"[ERR] 切出站模式失败: {e}")
         self._sync_mode_combo()
         self._sync_tray()
+
+    def _toggle_runlogin_from_tray(self, checked=False):
+        """托盘里开关开机自启：勾上 = 计划任务（最高权限，开机即带 TUN），取消 = 两边都拆掉。
+
+        计划任务的创建要管理员权限。失败不静默降级成普通权限——那样 TUN 起不来、
+        进程白名单整条失效，等于把「按进程放行」废掉——而是把原因弹在托盘气泡里，
+        勾状态退回系统真实状态。
+        """
+        want = "task" if checked else "none"
+        root = str(self.root)
+        try:
+            msg = autostart.set_mode(want, root, autostart.current_python(self.cfg, root))
+            self.log(msg)
+            self._bubble("PigHoush Fly", msg.split("：")[0], QSystemTrayIcon.Information)
+        except Exception as e:
+            self.log(f"[ERR] 开机自启设置失败: {e}")
+            self._bubble("开机自启设置失败", str(e)[:200], QSystemTrayIcon.Warning)
+        real = self._sync_runlogin()
+        self.cfg["run_at_login"] = real
+        C.save(self.cfg)
+
+    def _sync_runlogin(self) -> str:
+        """回读系统里的真实自启状态，概览页下拉与托盘勾选一起对齐；返回回读到的模式。"""
+        try:
+            real = autostart.mode()
+        except Exception:                                  # noqa: BLE001
+            real = "none"
+        idx = self.cb_runlogin.findData(real)
+        self.cb_runlogin.blockSignals(True)
+        self.cb_runlogin.setCurrentIndex(idx if idx >= 0 else 0)
+        self.cb_runlogin.blockSignals(False)
+        if self._tray is not None:
+            self.act_runlogin.blockSignals(True)
+            self.act_runlogin.setChecked(real != "none")
+            self.act_runlogin.setText(RUNLOGIN_TRAY_TEXT.get(real, "开机自启"))
+            self.act_runlogin.blockSignals(False)
+        return real
+
+    def _bubble(self, title, text, icon):
+        """托盘气泡；托盘不可用（无桌面会话）时只走日志，不抛异常。"""
+        if self._tray is not None:
+            self._tray.showMessage(title, text, icon, 5000)
+
+    def _toggle_core_auto_from_tray(self, checked=False):
+        """托盘里开关「启动即自动起内核」，等价于改 config.json 的 autostart。
+
+        只改下次启动的行为，不碰当前正在跑的内核——用户点这一下的时候可能正在用网，
+        顺手把内核停了属于越权。要停当前内核，菜单里另有「停止内核」。
+        """
+        self.cfg["autostart"] = bool(checked)
+        C.save(self.cfg)
+        self.log(f"启动即自动起内核：{'开' if checked else '关'}")
+        self._sync_core_auto()
+
+    def _sync_core_auto(self):
+        """把勾选对回 config.json（托盘与将来若在别处放同一个开关，都走这里）。"""
+        if self._tray is not None:
+            self.act_core_auto.blockSignals(True)
+            self.act_core_auto.setChecked(bool(self.cfg.get("autostart")))
+            self.act_core_auto.blockSignals(False)
 
     def _toggle_sysproxy_from_tray(self):
         pointed = False
