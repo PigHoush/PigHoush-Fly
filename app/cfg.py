@@ -3,7 +3,7 @@ import json
 import os
 import pathlib
 
-VERSION = "0.7.13"  # 与 更新日志.md 顶部一致
+VERSION = "0.7.14"  # 与 更新日志.md 顶部一致
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CONFIG_PATH = ROOT / "config.json"
@@ -67,6 +67,18 @@ DEFAULTS = {
     # 走节点的外网域名（DOMAIN-SUFFIX，不带前导点）。留空则用内置默认表。
     "foreign_domains": [],
 }
+
+# —— 平台差异（2026-12-29 macOS 移植）——
+# Windows 的默认值是 exe + 反斜杠；macOS 的内核没有后缀、运行时是 POSIX 路径。
+# 不能只靠 path_of 的分隔符替换：它只把 "/" 换成 os.sep，反斜杠在 mac 上不会变，
+# 于是 "core\\mihomo.exe" 会被当成一个名字里带反斜杠的文件，永远找不到。
+IS_WIN = os.name == "nt"
+if not IS_WIN:
+    DEFAULTS.update({
+        "core_path": "core/mihomo",
+        "python": "runtime/python/bin/python3",
+        "subscription_file": "profiles/subscription.yaml",
+    })
 
 
 # 进程内分流用的国内域名默认表：豆包（字节系）+ 夸克（阿里系）。

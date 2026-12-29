@@ -21,8 +21,14 @@ import re
 import subprocess
 import threading
 import time
-import winreg
 from ctypes import wintypes
+
+IS_WIN = os.name == "nt"
+
+if IS_WIN:
+    import winreg
+else:
+    winreg = None
 
 CACHE_TTL = 7 * 86400          # 7 天重建一次；装新软件后想让名字立刻出现点「刷新进程」旁的手动重建
 CACHE_NAME = "appnames.json"
@@ -40,18 +46,23 @@ _dirty = 0                     # 版本资源层按需写入的条数，攒够�
 
 # ---------------- 版本资源 ----------------
 
-_ver = ctypes.WinDLL("version")
-_ver.GetFileVersionInfoSizeW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.DWORD)]
-_ver.GetFileVersionInfoSizeW.restype = wintypes.DWORD
-_ver.GetFileVersionInfoW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p]
-_ver.GetFileVersionInfoW.restype = wintypes.BOOL
-_ver.VerQueryValueW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR,
-                                ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.UINT)]
-_ver.VerQueryValueW.restype = wintypes.BOOL
+if IS_WIN:
+    _ver = ctypes.WinDLL("version")
+    _ver.GetFileVersionInfoSizeW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(wintypes.DWORD)]
+    _ver.GetFileVersionInfoSizeW.restype = wintypes.DWORD
+    _ver.GetFileVersionInfoW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p]
+    _ver.GetFileVersionInfoW.restype = wintypes.BOOL
+    _ver.VerQueryValueW.argtypes = [ctypes.c_void_p, wintypes.LPCWSTR,
+                                    ctypes.POINTER(ctypes.c_void_p), ctypes.POINTER(wintypes.UINT)]
+    _ver.VerQueryValueW.restype = wintypes.BOOL
+else:
+    _ver = None        # macOS 没有 PE 版本资源，名字靠 .app 包名（见 name_for）
 
 
 def _version_strings(path: str) -> dict:
     """读 exe 版本资源里的 FileDescription / ProductName；读不到返回空字典。"""
+    if _ver is None:
+        return {}
     size = _ver.GetFileVersionInfoSizeW(str(path), None)
     if not size:
         return {}
@@ -90,12 +101,14 @@ _UNINST = [
     (winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Uninstall"),
     (winreg.HKEY_LOCAL_MACHINE, r"Software\Microsoft\Windows\CurrentVersion\Uninstall"),
     (winreg.HKEY_LOCAL_MACHINE, r"Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"),
-]
+] if winreg is not None else []
 
 
 def _registry_names() -> tuple[dict, list]:
     """返回 ({exe路径: 应用名}, [(安装目录, 应用名)])，目录按长度倒序便于最长前缀匹配。"""
     exact, dirs = {}, []
+    if winreg is None:
+        return exact, dirs
     for hive, sub in _UNINST:
         try:
             root = winreg.OpenKey(hive, sub)
@@ -159,6 +172,8 @@ foreach ($d in $dirs) {
 
 def _lnk_names(root: pathlib.Path) -> dict:
     """开始菜单 lnk → exe 路径。读失败返回空（不影响另外两层）。"""
+    if not IS_WIN:
+        return {}      # macOS 没有 .lnk；应用名走 .app 包名，不需要这一层
     out_file = root / "runtime" / "appnames_lnk.txt"
     script = _PS.replace("__OUT__", str(out_file).replace("\\", "\\\\"))
     exe = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"
@@ -278,6 +293,16 @@ def name_for(root: pathlib.Path, path: str, exe: str = "") -> str:
     data = _load(root)
     exe = (exe or os.path.basename(path or "")).lower()
     key = (path or "").lower()
+
+    if not IS_WIN:
+        # macOS：/Applications/Xxx.app/Contents/MacOS/xxx → 取 Xxx.app 的包名当显示名；
+        # 不在 .app 里的（命令行工具、守护进程）就退回可执行文件名。
+        m = re.search(r"/([^/]+)\.app/", path or "")
+        got = _clean(m.group(1), exe) if m else ""
+        if not got:
+            stem = pathlib.Path(path).name if path else ""
+            got = stem if len(stem) > 1 else ""
+        return got
 
     if key:
         for layer in ("lnk", "reg", "ver"):

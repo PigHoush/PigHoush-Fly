@@ -29,7 +29,15 @@ import cfg as C
 import nodes
 import subs
 import winproxy
-from core import Api, ApiError, Core
+from core import Api, ApiError, Core, daemon_installed as _daemon_ready
+
+IS_WIN = os.name == "nt"
+
+# 字体：Windows 用雅黑，macOS 用苹方；等宽同理（Consolas / Menlo）。
+FONT_UI = "Microsoft YaHei UI" if IS_WIN else "PingFang SC"
+FONT_MONO = "Consolas" if IS_WIN else "Menlo"
+FONT_STACK = ('"Microsoft YaHei UI","Segoe UI"' if IS_WIN
+              else '"PingFang SC","Helvetica Neue","Hiragino Sans GB"')
 
 import string
 
@@ -60,7 +68,7 @@ _PALETTES = {
 }
 
 _STYLE_TPL = string.Template("""/* PigHoush Fly —— 对齐 _PigHoush UI 基座（深色取 base.css / 浅色取 theme-light.css） */
-QWidget { background:$bg; color:$text; font-family:"Microsoft YaHei UI","Segoe UI"; font-size:13px; }
+QWidget { background:$bg; color:$text; font-family:$fontstack; font-size:13px; }
 QFrame#card { background:$card; border:1px solid $line; border-radius:12px; }
 QFrame#topbar { background:$topbar; border:none; border-bottom:1px solid $line; }
 QLabel#title { font-size:19px; font-weight:700; color:$text; background:transparent; letter-spacing:0.3px; }
@@ -115,17 +123,26 @@ QSplitter::handle { background:$line; }
 
 
 def style_for(theme: str = "dark") -> str:
-    return _STYLE_TPL.substitute(_PALETTES.get(theme) or _PALETTES["dark"])
+    pal = dict(_PALETTES.get(theme) or _PALETTES["dark"])
+    pal["fontstack"] = FONT_STACK
+    return _STYLE_TPL.substitute(pal)
 
 
 STYLE = style_for("dark")
 MODE_LABEL = {"rule": "规则", "global": "全局", "direct": "直连"}
 # 托盘里那一条自启勾选的文案，按系统里的真实状态走（不跟 config.json 走，配置可能和实况不一致）
-RUNLOGIN_TRAY_TEXT = {
-    "none": "开机自启",
-    "run": "开机自启（普通·不带 TUN）",
-    "task": "开机自启（计划任务·带 TUN）",
-}
+if IS_WIN:
+    RUNLOGIN_TRAY_TEXT = {
+        "none": "开机自启",
+        "run": "开机自启（普通·不带 TUN）",
+        "task": "开机自启（计划任务·带 TUN）",
+    }
+else:
+    RUNLOGIN_TRAY_TEXT = {
+        "none": "开机自启",
+        "run": "开机自启（登录时启动）",
+        "task": "开机自启（登录时启动·带 TUN）",
+    }
 
 ASSETS = pathlib.Path(__file__).resolve().parent / "assets"
 
@@ -147,7 +164,7 @@ def icon_pixmap(size: int = 64, theme: str = "dark") -> QPixmap:
     p.setPen(Qt.NoPen)
     p.drawRoundedRect(2, 2, size - 4, size - 4, 14, 14)
     p.setPen(QColor("#ffffff"))
-    f = QFont("Microsoft YaHei UI", int(size * 0.42))
+    f = QFont(FONT_UI, int(size * 0.42))
     f.setBold(True)
     p.setFont(f)
     p.drawText(pm.rect(), Qt.AlignCenter, "P")
@@ -191,12 +208,30 @@ class _PROCESSENTRY32W(ctypes.Structure):
 
 
 def running_processes() -> dict:
-    """进程名（小写，带 .exe）→ exe 完整路径；受保护进程取不到路径时给空串。
+    """进程名（小写）→ 可执行文件完整路径；受保护进程取不到路径时给空串。
 
-    原来走 tasklist 只拿得到名字，而中文名要靠快捷方式/注册表按**路径**对上，
-    所以换成 Toolhelp 快照 + QueryFullProcessImageName（普通权限就能查大多数进程，
-    系统级受保护进程会失败，跳过即可）。整轮约 30–60 ms。
+    Windows：Toolhelp 快照 + QueryFullProcessImageName（普通权限就能查大多数进程，
+    系统级受保护进程会失败，跳过即可），整轮约 30–60 ms。这里不能退回 tasklist 拿名字，
+    因为中文名要靠快捷方式/注册表按**路径**对上。
+    macOS：`ps -axo comm=`，进程名取可执行路径末段（与 mihomo 的 PROCESS-NAME 口径一致）。
     """
+    if not IS_WIN:
+        try:
+            text = subprocess.run(["ps", "-axo", "comm="], capture_output=True,
+                                  text=True, timeout=15).stdout
+        except Exception:                                      # noqa: BLE001
+            return {}
+        out = {}
+        for ln in text.splitlines():
+            p = ln.strip()
+            if not p:
+                continue
+            if "/" in p:
+                out.setdefault(pathlib.Path(p).name.lower(), p)
+            else:
+                out.setdefault(p.lower(), "")
+        return out
+
     k32 = ctypes.WinDLL("kernel32", use_last_error=True)
     k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
     k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
@@ -363,10 +398,10 @@ class RateGraph(QWidget):
 
         # 标题与峰值
         p.setPen(self.label_color)
-        f = QFont("Microsoft YaHei UI", 8)
+        f = QFont(FONT_UI, 8)
         p.setFont(f)
         p.drawText(r.adjusted(12, 7, 0, 0), Qt.AlignTop | Qt.AlignLeft, "速率趋势 · 近 60 秒")
-        p.setFont(QFont("Consolas", 8))
+        p.setFont(QFont(FONT_MONO, 8))
         p.setPen(self.DOWN)
         p.drawText(r.adjusted(0, 7, -12, 0), Qt.AlignTop | Qt.AlignRight,
                    f"↓ {self._fmt(self.down[-1])}   ↑ {self._fmt(self.up[-1])}")
@@ -459,15 +494,32 @@ class _ExitTask(QRunnable):
             opener = urllib.request.build_opener(
                 urllib.request.ProxyHandler({"http": proxy, "https": proxy})
             )
-            req = urllib.request.Request(
-                "https://ipinfo.io/json", headers={"User-Agent": "PigHoushFly/0.6"}
-            )
-            with opener.open(req, timeout=8) as r:
-                data = json.loads(r.read().decode("utf-8", "ignore"))
-            ip = str(data.get("ip") or "")
-            place = " ".join(
-                x for x in (data.get("country"), data.get("region"), data.get("city")) if x
-            )
+            # 主端点用 Cloudflare 的 trace：纯文本、无速率限制、比 ipinfo 稳。
+            # ipinfo 匿名访问很容易 429（出口节点是共享 IP），只作兜底。
+            try:
+                req = urllib.request.Request(
+                    "https://www.cloudflare.com/cdn-cgi/trace",
+                    headers={"User-Agent": "PigHoushFly/0.6"},
+                )
+                with opener.open(req, timeout=8) as r:
+                    text = r.read().decode("utf-8", "ignore")
+                for line in text.splitlines():
+                    if line.startswith("ip="):
+                        ip = line[3:].strip()
+                    elif line.startswith("loc="):
+                        place = line[4:].strip()
+            except Exception:                                 # noqa: BLE001
+                ip = ""
+            if not ip:
+                req = urllib.request.Request(
+                    "https://ipinfo.io/json", headers={"User-Agent": "PigHoushFly/0.6"}
+                )
+                with opener.open(req, timeout=8) as r:
+                    data = json.loads(r.read().decode("utf-8", "ignore"))
+                ip = str(data.get("ip") or "")
+                place = " ".join(
+                    x for x in (data.get("country"), data.get("region"), data.get("city")) if x
+                )
         except Exception as e:
             err = str(e)[:80]
         self.sig.done.emit(node, ip, place, err)
@@ -675,7 +727,7 @@ class MainWindow(QMainWindow):
         row2.addWidget(self.addr)
 
         # TUN 开关：这是「按进程放行」能生效的前提（mixed-port 入站拿不到进程名）
-        self.cb_tun = QCheckBox("TUN 模式（需管理员）")
+        self.cb_tun = QCheckBox("TUN 模式（需管理员）" if IS_WIN else "TUN 模式（需内核守护）")
         self.cb_tun.setToolTip(
             "系统代理入站时内核拿不到进程名，PROCESS 规则会被跳过；\n"
             "开启 TUN 后流量从虚拟网卡进入，进程白名单才真正生效。"
@@ -717,14 +769,21 @@ class MainWindow(QMainWindow):
         row3.addSpacing(14)
         row3.addWidget(QLabel("开机自启"))
         self.cb_runlogin = QComboBox()
-        self.cb_runlogin.addItem("关闭", "none")
-        self.cb_runlogin.addItem("普通（不带 TUN）", "run")
-        self.cb_runlogin.addItem("计划任务（带 TUN）", "task")
-        self.cb_runlogin.setToolTip(
-            "普通：写 HKCU\\...\\Run，登录后拉起界面，但 TUN 起不来。\n"
-            "计划任务：ONLOGON + 最高权限，开机即是管理员，TUN 直接可用；\n"
-            "创建这一步需要管理员权限（用管理员身份运行一次 PigHoush Fly.exe）。"
-        )
+        for m in autostart.MODES:
+            self.cb_runlogin.addItem(autostart.MODE_LABEL.get(m, m), m)
+        if IS_WIN:
+            self.cb_runlogin.setToolTip(
+                "普通：写 HKCU\\...\\Run，登录后拉起界面，但 TUN 起不来。\n"
+                "计划任务：ONLOGON + 最高权限，开机即是管理员，TUN 直接可用；\n"
+                "创建这一步需要管理员权限（用管理员身份运行一次 PigHoush Fly.exe）。"
+            )
+        else:
+            self.cb_runlogin.setToolTip(
+                "两种都写同一个用户级 LaunchAgent（~/Library/LaunchAgents），"
+                "登录后自动拉起界面，不需要任何提权。\n"
+                "带 TUN 的那档只多一个前提：root 内核守护已安装"
+                "（sudo tools/fly/install-core-daemon.sh），因为 macOS 上建 utun 必须是 root。"
+            )
         try:
             cur_mode = autostart.mode()
         except Exception:
@@ -771,7 +830,10 @@ class MainWindow(QMainWindow):
 
         addrow = QHBoxLayout()
         self.new_name = QLineEdit()
-        self.new_name.setPlaceholderText("手动添加：chrome.exe 或 re:^firefox")
+        self.new_name.setPlaceholderText(
+            "手动添加：chrome.exe 或 re:^firefox" if IS_WIN
+            else "手动添加：Doubao 或 re:^firefox"
+        )
         addrow.addWidget(self.new_name, 1)
         btn_add = QPushButton("添加")
         btn_add.clicked.connect(self._add_manual)
@@ -1071,12 +1133,33 @@ class MainWindow(QMainWindow):
             parts.append(f"mihomo {ver}")
         mode = self.cb_mode.currentData() if hasattr(self, "cb_mode") else ""
         parts.append(MODE_LABEL.get(str(mode), str(mode) or "—"))
-        parts.append("TUN 开" if self.cfg.get("tun") else "TUN 关")
+        parts.append(self._tun_state_text())
         if self._run_start:
             sec = max(0, int(time.time() - self._run_start))
             h, m = sec // 3600, (sec % 3600) // 60
             parts.append(f"已运行 {h}h{m:02d}m" if h else f"已运行 {m}m{sec % 60:02d}s")
         self.lab_d_core.setText(" · ".join(parts))
+
+    def _tun_state_text(self) -> str:
+        """TUN 状态以内核实际配置为准，不照抄 config.json。
+
+        2026-12-29 事故：config.json 里勾了 tun，但内核是旧配置起的
+        （tun.enable=false），仪表盘照样显示「TUN 开」，用户以为流量已在走虚拟网卡。
+        内核在线时问 /configs；5 秒内复用结果，避免每次刷新都打接口。
+        """
+        want = bool(self.cfg.get("tun"))
+        if not self.core.is_running():
+            return "TUN 待启动" if want else "TUN 关"
+        now = time.time()
+        ts, val = getattr(self, "_tun_probe", (0.0, None))
+        if now - ts > 5:
+            val = self.core.tun_enabled()
+            self._tun_probe = (now, val)
+        if val is True:
+            return "TUN 开"
+        if val is False:
+            return "TUN 未生效（勾了未重启）" if want else "TUN 关"
+        return "TUN 开" if want else "TUN 关"
 
     # ---------------- 订阅页 ----------------
     def _build_subs_page(self):
@@ -1491,7 +1574,10 @@ class MainWindow(QMainWindow):
         self.cb_conn_view = QComboBox()
         self.cb_conn_view.addItem("明细", "list")
         self.cb_conn_view.addItem("按进程汇总", "proc")
-        self.cb_conn_view.setToolTip("按进程汇总：谁在占带宽（需要 TUN 才能拿到进程名）")
+        self.cb_conn_view.setToolTip(
+            "按进程汇总：谁在占带宽（需要 TUN 才能拿到进程名）" if IS_WIN
+            else "按进程汇总：谁在占带宽（macOS 由内核按 socket 反查进程，无需 TUN）"
+        )
         self.cb_conn_view.activated.connect(lambda *_: self._fill_connections())
         bar.addWidget(self.cb_conn_view)
 
@@ -1813,7 +1899,8 @@ class MainWindow(QMainWindow):
         total_dn = sum(int(c.get("download") or 0) for c in self._conns)
         hint = " · 双击某行可断开该连接"
         if self._conns and not any(self._conn_proc(c) for c in self._conns):
-            hint += "（进程列空 = 没开 TUN，内核拿不到进程名）"
+            hint += ("（进程列空 = 没开 TUN，内核拿不到进程名）" if IS_WIN
+                     else "（进程列空 = 这几条还没完成 socket→进程反查）")
         self.lab_conn_page.setText(
             f"共 {len(self._conns)} 条连接（显示 {len(rows)} 条） · "
             f"累计上传 {self._rate(total_up)} · 累计下载 {self._rate(total_dn)}" + hint
@@ -2251,6 +2338,10 @@ class MainWindow(QMainWindow):
             "勾上：改计划任务自启，开机即是管理员，TUN 直接可用。\n"
             "取消：注册表 Run 值与计划任务一起拆掉。\n"
             "建计划任务要管理员权限，失败不会偷偷降级成普通自启（那样 TUN 起不来）。"
+            if IS_WIN else
+            "勾上：写用户级 LaunchAgent，登录后自动拉起界面，不需要提权。\n"
+            "取消：卸载并删除该 LaunchAgent（内核守护不受影响，它是系统级安装）。\n"
+            "TUN 能否用取决于 root 内核守护是否已安装，和这个开关无关。"
         )
         self.act_runlogin.triggered.connect(self._toggle_runlogin_from_tray)
         menu.addAction(self.act_runlogin)
@@ -2387,13 +2478,14 @@ class MainWindow(QMainWindow):
         self._sync_tray()
 
     def _toggle_runlogin_from_tray(self, checked=False):
-        """托盘里开关开机自启：勾上 = 计划任务（最高权限，开机即带 TUN），取消 = 两边都拆掉。
+        """托盘里开关开机自启：勾上 = 登录自启，取消 = 拆掉。
 
-        计划任务的创建要管理员权限。失败不静默降级成普通权限——那样 TUN 起不来、
-        进程白名单整条失效，等于把「按进程放行」废掉——而是把原因弹在托盘气泡里，
-        勾状态退回系统真实状态。
+        Windows 走计划任务（最高权限，开机即带 TUN）：创建需要管理员，失败**不**静默降级成
+        普通权限——那样 TUN 起不来、进程白名单整条失效，等于把「按进程放行」废掉——
+        而是把原因弹在托盘气泡里，勾状态退回系统真实状态。
+        macOS 只有用户级 LaunchAgent 一档，不需要提权；TUN 归 root 内核守护管。
         """
-        want = "task" if checked else "none"
+        want = ("task" if checked else "none") if IS_WIN else ("run" if checked else "none")
         root = str(self.root)
         try:
             msg = autostart.set_mode(want, root, autostart.current_python(self.cfg, root))
@@ -2462,7 +2554,7 @@ class MainWindow(QMainWindow):
 
     # ---------------- 白名单 ----------------
     def refresh_processes(self):
-        """重扫进程列表；每行在 exe 名后面带一个中文名（取不到就只显示 exe 名）。"""
+        """重扫进程列表；每行在进程名后面带一个中文名（取不到就只显示进程名）。"""
         procs = running_processes()
         saved = [str(x) for x in (self.cfg.get("whitelist") or [])]
         extras = [s for s in saved if s not in procs]
@@ -2585,23 +2677,63 @@ class MainWindow(QMainWindow):
         self.refresh_processes()
 
     # ---------------- 表单 ----------------
+    _RESTART_ITEMS = {"policy": "出站策略", "port": "代理端口",
+                      "controller_port": "控制端口", "tun": "TUN"}
+
     def _save_form(self, *_):
+        before = {k: self.cfg.get(k) for k in self._RESTART_ITEMS}
+        want_tun = bool(self.cb_tun.isChecked())
+        # macOS 开 TUN 必须有 root 内核守护；没有守护内核根本起不来，当次就拦，
+        # 不要等到下次点「启动内核」才抛错（2026-12-29 用户踩到：勾了 TUN 却以为已生效）
+        if (not IS_WIN) and want_tun and not _daemon_ready():
+            self.cb_tun.blockSignals(True)
+            self.cb_tun.setChecked(False)
+            self.cb_tun.blockSignals(False)
+            QMessageBox.warning(
+                self, "TUN 需要内核守护",
+                "macOS 的 TUN 要 root 权限，而界面本身以普通用户运行。\n\n"
+                "请先在终端执行一次：\n"
+                "  sudo ~/PigHoush/tools/fly/install-core-daemon.sh\n\n"
+                "装好后再勾选 TUN；只想用 HTTP 代理就不需要 TUN。")
+            self.log("[拦下] 未安装内核守护，TUN 未开启")
+            return
         self.cfg["policy"] = self.policy.currentData()
         self.cfg["port"] = int(self.sp_port.value())
         self.cfg["controller_port"] = int(self.sp_ctrl.value())
-        self.cfg["tun"] = bool(self.cb_tun.isChecked())
+        self.cfg["tun"] = want_tun
         if hasattr(self, "cb_startmin"):
             self.cfg["start_min"] = bool(self.cb_startmin.isChecked())
         C.save(self.cfg)
         self._sync_labels()
-        if self.core.is_running():
-            self.log("配置已保存；点「重载规则」生效")
+        changed = [k for k in self._RESTART_ITEMS if before.get(k) != self.cfg.get(k)]
+        if not changed:
+            return
+        names = "、".join(self._RESTART_ITEMS[k] for k in changed)
+        if not self.core.is_running():
+            self.log(f"已改动 {names}；下次启动内核时生效")
+            return
+        # 关键：这些项是内核启动参数，运行中的内核不会自己跟着变，必须重启
+        self.log(f"[需重启内核] 已改动 {names}：对运行中的内核无效，"
+                 "请点「停止内核」再「启动内核」；只改规则清单才用「重载规则」。")
+        if any(k in ("tun", "policy") for k in changed):
+            QMessageBox.information(
+                self, "需重启内核才生效",
+                f"已改动：{names}。\n\n"
+                "这些是内核启动参数，正在运行的内核仍按旧配置工作，"
+                "界面上显示的却是新值。\n\n"
+                "请依次点击「停止内核」→「启动内核」；"
+                "只改白名单/规则清单时才会用到「重载规则」。")
 
     def _sync_labels(self):
         self.addr.setText(f"本地代理  127.0.0.1:{self.cfg['port']}")
-        if self.cfg.get("tun") and not winproxy.is_admin():
-            self.addr.setText("TUN 需管理员权限，请用管理员身份运行 PigHoush Fly.exe")
-            return
+        if self.cfg.get("tun"):
+            # TUN 的权限归属按平台不同：Windows 是界面自己提权，macOS 是 root 内核守护
+            if IS_WIN and not winproxy.is_admin():
+                self.addr.setText("TUN 需管理员权限，请用管理员身份运行 PigHoush Fly.exe")
+                return
+            if not IS_WIN and not _daemon_ready():
+                self.addr.setText("TUN 需内核守护，请先执行 sudo tools/fly/install-core-daemon.sh")
+                return
         # 系统代理指向别的软件时，Electron 类客户端（豆包/夸克）会把流量交给它，
         # 根本不进 TUN —— 进程白名单和「国内域名直连」都不会生效。
         try:
@@ -2646,7 +2778,7 @@ class MainWindow(QMainWindow):
             return
         self._toggle_at = now
         if self.core.is_running():
-            self.core.stop()
+            self.core.stop("界面按钮「停止内核」")
             self._run_start = 0.0
         else:
             self._start_core()
@@ -2710,8 +2842,10 @@ class MainWindow(QMainWindow):
             return
         ok = QMessageBox.question(
             self, "改写系统代理",
-            f"将把 Windows 系统代理指向 127.0.0.1:{self.cfg['port']}。\n"
-            "如果其它代理软件正在用系统代理，会被覆盖。继续？",
+            (f"将把 Windows 系统代理指向 127.0.0.1:{self.cfg['port']}。\n"
+             "如果其它代理软件正在用系统代理，会被覆盖。继续？" if IS_WIN else
+             f"将把当前 Wi-Fi/USB 网络服务的 HTTP 与 HTTPS 代理指向 127.0.0.1:{self.cfg['port']}。\n"
+             "改动前的设置会先备份，退出或点「还原系统代理」可原样恢复。继续？"),
         )
         if ok != QMessageBox.Yes:
             return
@@ -3046,7 +3180,10 @@ class MainWindow(QMainWindow):
         try:
             path = pathlib.Path(path)
             path.mkdir(parents=True, exist_ok=True)
-            os.startfile(str(path))        # noqa: S606 - Windows 桌面程序，直接交给资源管理器
+            if IS_WIN:
+                os.startfile(str(path))    # noqa: S606 - Windows 直接交给资源管理器
+            else:
+                subprocess.run(["open", str(path)], check=False)   # macOS 用 open 调 Finder
         except Exception as e:             # noqa: BLE001
             self.log(f"[ERR] 打开目录失败：{e}")
 
@@ -3069,7 +3206,7 @@ class MainWindow(QMainWindow):
             except Exception:
                 pass
         try:
-            self.core.stop()
+            self.core.stop("退出程序")
         except Exception:
             pass
         try:                           # 丢掉排队的后台任务，最多等 1.5 秒，别让退出被下载拖住
@@ -3134,4 +3271,14 @@ def main() -> int:
         w.hide()
     else:
         w.show()
+
+    # macOS/终端里发 SIGTERM（kill、注销、脚本收尾）默认会直接终结进程，
+    # 内核会变成孤儿、系统代理也留在「开着」的状态。挂个处理器转成正常退出，
+    # 让 _quit 里的「还原系统代理 + 停内核」真正跑到。
+    try:
+        import signal
+        signal.signal(signal.SIGTERM, lambda *_: QTimer.singleShot(0, w._quit))
+        signal.signal(signal.SIGINT, lambda *_: QTimer.singleShot(0, w._quit))
+    except Exception:                                        # noqa: BLE001
+        pass
     return app.exec()

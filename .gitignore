@@ -1,6 +1,9 @@
 # 二进制与密钥一律不进仓库：内核/wintun 可随时重下，订阅含节点凭据，config.json 含控制密钥
 core/*.exe
 core/*.dll
+# macOS 内核没有后缀，别被 core/*.exe 漏掉（60 MB 跨平台二进制不该入库）
+core/mihomo
+core/mihomo-*
 runtime/
 logs/
 profiles/
@@ -19,3 +22,6 @@ PigHoush Fly.lnk
 
 # 本地运维小工具（推代码时的通道脚本等），不入库
 _tools/
+
+# macOS 应用包属于打包产物，不入库（用 tools/mac/build_app.sh 现生成）
+*.app/

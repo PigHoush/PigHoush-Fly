@@ -3,6 +3,8 @@ import json
 import os
 import pathlib
 import re
+import signal
+import socket
 import subprocess
 import sys
 import time
@@ -12,6 +14,31 @@ import urllib.request
 import yaml
 
 CREATE_NO_WINDOW = 0x08000000
+IS_WIN = os.name == "nt"
+
+# macOS（权限模型 A）：内核由 root 守护（LaunchDaemon）持有，界面拿不到子进程句柄。
+# 所以「在不在跑」改成 pid 文件 + 控制器端口判断，启停改成写控制文件。
+DAEMON_PLIST = pathlib.Path("/Library/LaunchDaemons/com.pighoush.fly.core.plist")
+
+
+def daemon_installed() -> bool:
+    return (not IS_WIN) and DAEMON_PLIST.exists()
+
+
+def _popen_kwargs() -> dict:
+    """Windows 用 CREATE_NO_WINDOW 藏黑窗；POSIX 传 creationflags 会直接 ValueError，
+    改用 start_new_session 让内核脱离当前终端会话。"""
+    if IS_WIN:
+        return {"creationflags": CREATE_NO_WINDOW}
+    return {"start_new_session": True}
+
+
+def _tcp_alive(port: int, host: str = "127.0.0.1", timeout: float = 0.4) -> bool:
+    try:
+        with socket.create_connection((host, int(port)), timeout=timeout):
+            return True
+    except OSError:
+        return False
 
 # 订阅会把套餐信息（剩余流量 / 到期时间 / 官网）也做成「节点」条目塞进 proxies，
 # 它们有真实服务器、测速能过，于是会混进 url-test 参与排序、甚至被选中。
@@ -118,9 +145,11 @@ def generate_config(cfg: dict, log=print):
     sub["log-level"] = str(cfg.get("log_level") or "info")   # 界面可切，排查规则时用 debug
     sub["external-controller"] = f"127.0.0.1:{cport}"
     sub["secret"] = str(cfg.get("secret") or "")
-    # strict：只在遇到 PROCESS-NAME 规则时才去查进程。always 是每条连接都查一次，
+    # Windows：strict = 只在遇到 PROCESS-NAME 规则时才查进程。always 是每条连接都查一次，
     # 本机豆包单日四千多条连接，白花这份开销，而规则结果完全一样。
-    sub["find-process-mode"] = "strict"
+    # macOS：实测 mixed-port 入站也能拿到进程名（darwin 上用 libproc 反查 socket→pid），
+    # 单次不到 1ms，所以直接 always——连接页的「进程」列与按进程汇总才有数据可用。
+    sub["find-process-mode"] = "strict" if IS_WIN else "always"
     sub["ipv6"] = True
     tun = sub.get("tun") or {}
     # TUN 入站：只有当 config.json 里 tun=true 时才开。
@@ -132,7 +161,6 @@ def generate_config(cfg: dict, log=print):
             # mixed = TCP 走系统栈、UDP 仍走 gvisor。纯 gvisor 要自己实现完整 TCP，
             # 长连接（豆包那条 wss）和大响应（切对话拉历史）容易卡在重传上。
             "stack": "mixed",
-            "device": str(cfg.get("tun_device") or "PigHoushTun"),
             "auto-route": True,
             "auto-detect-interface": True,
             "dns-hijack": ["any:53"],
@@ -140,6 +168,9 @@ def generate_config(cfg: dict, log=print):
             # IPv6 路径上收敛不好就会偶发卡住几秒。
             "mtu": 1500,
         })
+        # device 名字只有 Windows（Wintun）需要；macOS 的 utun 由内核自建，名字由系统分配
+        if IS_WIN:
+            tun["device"] = str(cfg.get("tun_device") or "PigHoushTun")
         dns = sub.get("dns") or {}
         dns["enable"] = True
         # 国内域名（尤其豆包/字节系）不给 fake-ip：它们整条走直连，再套一层假地址
@@ -293,8 +324,18 @@ class Core:
         self.proc = None
         self._logfile = None
         self.rules = []
+        self._daemon = False      # True = 内核由 macOS 的 root 守护持有，本进程没有句柄
 
     # ---------- 生命周期 ----------
+    def _control_path(self) -> pathlib.Path:
+        return pathlib.Path(self.cfg["_root"]) / "runtime" / "control" / "core-wanted"
+
+    def _write_control(self, flag: str) -> None:
+        """给 macOS 的 root 守护下指令：run / off。界面本身不需要任何权限。"""
+        p = self._control_path()
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("run" if flag == "run" else "off", encoding="utf-8")
+
     def start(self) -> None:
         if self.is_running():
             self.log("内核已在运行")
@@ -308,19 +349,55 @@ class Core:
             raise FileNotFoundError(f"内核不存在: {exe}")
         work = root / "runtime"
         work.mkdir(parents=True, exist_ok=True)
-        # TUN 需要内核工作目录里有 wintun.dll；顺手清掉抢端口的僵尸内核
+
+        # 顺手清掉抢端口的僵尸内核
         if self.cfg.get("tun"):
-            import winproxy
-            if not winproxy.is_admin():
-                raise RuntimeError(
-                    "TUN 模式需要管理员权限：请右键 PigHoush Fly.exe →「以管理员身份运行」"
-                )
-            dll = root / "core" / "wintun.dll"
-            if dll.exists():
-                (work / "wintun.dll").write_bytes(dll.read_bytes())
+            if IS_WIN:
+                import winproxy
+                if not winproxy.is_admin():
+                    raise RuntimeError(
+                        "TUN 模式需要管理员权限：请右键 PigHoush Fly.exe →「以管理员身份运行」"
+                    )
+                dll = root / "core" / "wintun.dll"
+                if dll.exists():
+                    (work / "wintun.dll").write_bytes(dll.read_bytes())
+                else:
+                    raise FileNotFoundError(f"TUN 需要 wintun.dll: {dll}")
+                self._report_tun_leftover()
             else:
-                raise FileNotFoundError(f"TUN 需要 wintun.dll: {dll}")
-            self._report_tun_leftover()
+                # macOS：TUN 要 root，界面永远不带 root 跑，权限只能由内核守护承担
+                if not daemon_installed():
+                    raise RuntimeError(
+                        "TUN 需要内核守护（root 权限）。请先执行一次：\n"
+                        "  sudo ~/PigHoush/tools/fly/install-core-daemon.sh\n"
+                        "装完再启用 TUN；只想用 HTTP 代理请先关掉 TUN。"
+                    )
+                self._report_tun_leftover()
+
+        # macOS 且已装守护：内核由 root 守护持有，这里只发指令，不自己 spawn
+        if daemon_installed():
+            self._daemon = True
+            self.log("内核由 root 守护托管，发出启动指令…")
+            self._write_control("run")
+            api = Api(self.cfg["controller_port"], self.cfg.get("secret", ""))
+            deadline = time.time() + 20
+            while time.time() < deadline:
+                if api.alive():
+                    try:
+                        proxies = api.call("/proxies").get("proxies") or {}
+                        if len(proxies) > 2:
+                            self.log(f"内核就绪（守护托管），{len(proxies)} 个条目，控制器端口 "
+                                     + str(self.cfg["controller_port"]))
+                            return
+                    except Exception:
+                        pass
+                time.sleep(0.4)
+            self._write_control("off")
+            raise RuntimeError(
+                "守护没有在 20s 内把内核拉起来，详见 runtime/logs/core-*.log 与 "
+                "/Library/Logs/PigHoushFly-daemon.log"
+            )
+
         self._kill_port_hogs()
         log_path = root / "logs" / f"core-{time.strftime('%Y%m%d')}.log"
         log_path.parent.mkdir(parents=True, exist_ok=True)
@@ -333,7 +410,7 @@ class Core:
                 cwd=str(work),
                 stdout=self._logfile,
                 stderr=subprocess.STDOUT,
-                creationflags=CREATE_NO_WINDOW,
+                **_popen_kwargs(),
             )
         except Exception:
             self._close_log()
@@ -345,7 +422,7 @@ class Core:
             if self.proc.poll() is not None:
                 self._close_log()
                 raise RuntimeError(
-                    f"内核启动即退出（code={self.proc.returncode}），详见 logs\\{log_path.name}"
+                    f"内核启动即退出（code={self.proc.returncode}），详见 {log_path}"
                 )
             if api.alive():
                 # /version 很早就能响应，真正可用要等 proxies 装完
@@ -357,13 +434,85 @@ class Core:
                 except Exception:
                     pass
             time.sleep(0.3)
-        self.stop()               # 半启动的内核只会让界面误以为"运行中"，清掉更干净
+        self.stop("启动超时，回收半启动的内核")
         raise RuntimeError("内核启动超时（30s 内未装完 proxies），已停止内核")
 
-    def stop(self) -> None:
+    def system_proxy_is_ours(self) -> tuple[bool, str]:
+        """系统代理当前是否指向本程序端口。返回 (是否我们, 当前 server 串)。"""
+        try:
+            import winproxy
+        except Exception:                                     # noqa: BLE001
+            return False, ""
+        try:
+            st = winproxy.read() or {}
+        except Exception as e:                                # noqa: BLE001
+            self.log(f"[WARN] 读系统代理失败：{e}")
+            return False, ""
+        if not st.get("ProxyEnable"):
+            return False, ""
+        server = str(st.get("ProxyServer") or "")
+        own = str(int(self.cfg["port"]))
+        try:
+            for host, port in winproxy.parse_proxy(server):
+                if winproxy.is_loopback(host) and str(port) == own:
+                    return True, server
+            return False, server
+        except Exception:                                     # noqa: BLE001
+            return own in server, server
+
+    def _release_system_proxy(self) -> None:
+        """停内核前先把系统代理摘掉。
+
+        2026-12-29 实测事故：内核被停止、系统代理开关仍指向 127.0.0.1:7899，
+        端口已无人监听 → 整机所有读系统代理的程序（Safari、豆包等）把请求
+        送去空端口，表现为「整台上不了网」，且没有任何界面提示。
+        只要代理是指向我们自己的端口，就先关掉；指向别人的代理不动。
+        """
+        try:
+            import winproxy
+        except Exception:                                     # noqa: BLE001
+            return
+        ours, server = self.system_proxy_is_ours()
+        if not ours:
+            if server:
+                self.log(f"系统代理指向别处（{server}），不擅自关闭")
+            return
+        try:
+            winproxy.disable()
+            self.log("已先还原系统代理（HTTP/HTTPS 代理已关闭），再停内核")
+        except Exception as e:                                # noqa: BLE001
+            self.log(f"[WARN] 还原系统代理失败：{e}；如断网请手动点「还原系统代理」")
+
+    def stop(self, reason: str = "") -> None:
+        # 谁让它停的：2026-12-29 出过一次「内核莫名其妙没了、找不到调用者」，
+        # 现在每个入口都把来源写进日志，下次一眼能看出是按钮、重载还是退出。
+        self.log(f"停止内核（来源：{reason or '未标注'}）")
+        self._release_system_proxy()
+        # macOS + 守护托管：本进程没有句柄，只能写「停止」让守护收尾
+        if (not IS_WIN) and self.proc is None and daemon_installed():
+            self._write_control("off")
+            deadline = time.time() + 10
+            while time.time() < deadline:
+                if not _tcp_alive(self.cfg["controller_port"]):
+                    self.log("内核已停止（守护托管）")
+                    return
+                time.sleep(0.4)
+            self.log("[WARN] 已发出停止指令，但控制器端口仍在监听；守护最迟 3s 内会完成收尾")
+            return
+
         proc = self.proc
         self.proc = None
         if not proc:
+            if not IS_WIN:
+                # 没有句柄但端口上确实有内核（上个进程遗留、或被界面「接管」的那种），
+                # 只按端口+进程名校验后收掉，避免界面上点了停止却什么都没发生。
+                if _tcp_alive(self.cfg["controller_port"]):
+                    self.log("检测到无句柄的内核，按端口回收…")
+                    self._kill_port_hogs()
+                    self.log("内核已停止")
+                else:
+                    self._close_log()
+                return
             self._close_log()
             return
         try:
@@ -377,17 +526,49 @@ class Core:
             self.log(f"停止内核异常: {e}")
         finally:
             # 兜底：确认没有一个残留的同名子进程继续占端口
-            try:
-                subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                               capture_output=True, creationflags=CREATE_NO_WINDOW, timeout=8)
-            except Exception:
-                pass
+            if IS_WIN:
+                try:
+                    subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                                   capture_output=True, creationflags=CREATE_NO_WINDOW, timeout=8)
+                except Exception:
+                    pass
             self._close_log()
             self.log("内核已停止")
 
     def _kill_port_hogs(self) -> None:
         """清掉还占着端口的僵尸内核：上一轮 terminate 不彻底时会卡住下一次启动。"""
         ports = {int(self.cfg["port"]), int(self.cfg["controller_port"])}
+        if not IS_WIN:
+            # macOS 没有 netstat -ano / tasklist，用 lsof 找 pid、ps 核身份，绝不误杀非内核进程
+            for port in sorted(ports):
+                try:
+                    out = subprocess.run(
+                        ["lsof", "-nP", f"-iTCP:{port}", "-sTCP:LISTEN", "-t"],
+                        capture_output=True, text=True, timeout=10,
+                    ).stdout
+                except Exception:
+                    continue
+                for raw in out.split():
+                    try:
+                        pid = int(raw)
+                    except ValueError:
+                        continue
+                    try:
+                        comm = subprocess.run(["ps", "-p", str(pid), "-o", "comm="],
+                                              capture_output=True, text=True,
+                                              timeout=8).stdout.strip()
+                    except Exception:
+                        continue
+                    if "mihomo" not in comm.lower():
+                        self.log(f"端口 {port} 被非内核进程占用：{comm or pid}")
+                        continue
+                    self.log(f"清理僵尸内核 PID {pid}")
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                    except Exception:
+                        pass
+                    time.sleep(0.6)
+            return
         try:
             out = subprocess.run(["netstat", "-ano", "-p", "TCP"], capture_output=True,
                                  creationflags=CREATE_NO_WINDOW, timeout=10).stdout.decode("mbcs", "ignore")
@@ -424,6 +605,18 @@ class Core:
         强杀后 curl 直连正常。所以这里只报告不删除——删网卡属高危动作，交给人判断。
         """
         name = str(self.cfg.get("tun_device") or "PigHoushTun")
+        if not IS_WIN:
+            # macOS：utun 由内核自建、随内核退出自动消失，没有「残留网卡要手动删」这回事
+            try:
+                out = subprocess.run(["ifconfig", "-l"], capture_output=True,
+                                     text=True, timeout=8).stdout
+            except Exception:                                 # noqa: BLE001
+                return
+            utuns = [n for n in out.split() if n.startswith("utun")]
+            if utuns:
+                self.log(f"[提示] 系统现有 {len(utuns)} 个 utun 接口（{'、'.join(utuns[:4])}…）；"
+                         "运行期内核会持有自己的那一个，退出即回收，无需手动清理。")
+            return
         try:
             out = subprocess.run(["netsh", "interface", "show", "interface"],
                                  capture_output=True, creationflags=CREATE_NO_WINDOW,
@@ -445,8 +638,38 @@ class Core:
                 pass
             self._logfile = None
 
+    def tun_enabled(self):
+        """问内核「TUN 到底开没开」，而不是照抄 config.json。
+
+        2026-12-29：界面把 config.json 里的 tun=true 直接显示成「TUN 开」，
+        而内核实际是上一份配置起出来的（tun.enable=false），状态失真。
+        返回 True/False；内核不可达时返回 None（调用方自行降级显示）。
+        """
+        try:
+            api = Api(self.cfg["controller_port"], self.cfg.get("secret", ""))
+            data = api.call("/configs", timeout=2.0) or {}
+        except Exception:                                     # noqa: BLE001
+            return None
+        tun = data.get("tun")
+        if isinstance(tun, dict):
+            return bool(tun.get("enable"))
+        if isinstance(tun, bool):
+            return tun
+        return None
+
     def is_running(self) -> bool:
-        return bool(self.proc and self.proc.poll() is None)
+        if IS_WIN:
+            return bool(self.proc and self.proc.poll() is None)
+        if self.proc is not None:
+            return self.proc.poll() is None
+        # macOS 守护托管：先看守护写的 pid 文件，文件还没写出时退回探控制器端口
+        pidf = pathlib.Path(self.cfg["_root"]) / "runtime" / "control" / "core.pid"
+        try:
+            pid = int(pidf.read_text(encoding="utf-8").strip())
+            os.kill(pid, 0)
+            return True
+        except Exception:                                    # noqa: BLE001
+            return _tcp_alive(self.cfg["controller_port"])
 
     # ---------- 状态 ----------
     @property
@@ -502,5 +725,15 @@ class Core:
         provider，所以白名单改完立刻生效。
         """
         self.log("应用新配置（重启内核）…")
-        self.stop()
+        # 停内核会顺手摘掉系统代理（防止指向空端口），重启后要按原样装回去：
+        # 否则「应用新配置」一按，内核是起来了，但系统代理已经悄悄关掉。
+        was_ours = self.system_proxy_is_ours()[0]
+        self.stop("应用新配置（重启内核）")
         self.start()
+        if was_ours:
+            try:
+                import winproxy
+                winproxy.enable(f"127.0.0.1:{int(self.cfg['port'])}")
+                self.log("重启完成，系统代理已恢复")
+            except Exception as e:                            # noqa: BLE001
+                self.log(f"[WARN] 重启后恢复系统代理失败：{e}；请手动点「设为系统代理」")

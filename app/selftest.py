@@ -81,13 +81,20 @@ def run() -> int:
             say(f"        版本读取失败：{e}")
 
     total += 1
-    wintun = ROOT / "core" / "wintun.dll"
-    ok += check("wintun.dll（TUN 驱动）",
-                f"{wintun.stat().st_size:,} B" if wintun.exists() else "")
+    if sys.platform.startswith("win"):
+        wintun = ROOT / "core" / "wintun.dll"
+        ok += check("wintun.dll（TUN 驱动）",
+                    f"{wintun.stat().st_size:,} B" if wintun.exists() else "")
+    else:
+        # macOS 没有驱动文件：TUN 走系统 utun，前提是内核守护以 root 存在
+        daemon = pathlib.Path("/Library/LaunchDaemons/com.pighoush.fly.core.plist")
+        helper = pathlib.Path("/Library/Application Support/PigHoushFly/fly-core-daemon.sh")
+        ok += check("utun（系统自带，无需驱动）", "可用")
+        say(f"[提示] 内核守护：{'已安装' if (daemon.exists() and helper.exists()) else '未安装（TUN 不可用；先跑 tools/fly/install-core-daemon.sh）'}")
 
     total += 1
     prof = C.path_of(c, "subscription_file")
-    ok += check("订阅 profiles\\subscription.yaml",
+    ok += check(f"订阅 {c.get('subscription_file')}",
                 f"{prof.stat().st_size:,} B" if prof.exists() else "")
 
     total += 1
@@ -106,12 +113,17 @@ def run() -> int:
     except Exception as e:                                   # noqa: BLE001
         say(f"[提示] 开机自启：读取失败（{e}）")
 
-    total += 1
-    try:
-        id_ = __import__("ctypes").windll.shell32.IsUserAnAdmin()
-        ok += check("管理员权限（TUN 前提）", "已提权" if id_ else "")
-    except Exception:                                        # noqa: BLE001
-        check("管理员权限（TUN 前提）", "")
+    if sys.platform.startswith("win"):
+        total += 1
+        try:
+            id_ = __import__("ctypes").windll.shell32.IsUserAnAdmin()
+            ok += check("管理员权限（TUN 前提）", "已提权" if id_ else "")
+        except Exception:                                    # noqa: BLE001
+            check("管理员权限（TUN 前提）", "")
+    else:
+        # macOS 的界面永远以普通用户跑，TUN 权限由内核守护承担，这里只报身份（不计入必查项）
+        uid = os.geteuid()
+        say(f"[提示] 当前用户：uid {uid}{'（root，不该用来跑界面）' if uid == 0 else '（正常：普通用户）'}")
 
     # 端口只做提示，不算缺项
     busy = [p for p in (int(c["port"]), int(c["controller_port"])) if not port_free(p)]

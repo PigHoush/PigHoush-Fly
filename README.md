@@ -109,9 +109,10 @@ QSS 用 `string.Template` 从 `_PALETTES` 生成两套，所有颜色只在一�
 
 现成第三方壳的体量按十万行计，改造成本高于重写；而内核只是一颗 58 MB 的单文件 exe，MIT 授权，持续更新。所以壳自己写，内核照搬。
 
-## 一条硬事实：按进程放行必须走 TUN
+## 一条硬事实：Windows 上按进程放行必须走 TUN（macOS 不需要）
 
-这是本工程的第一个实测结论，写在这里免得以后再踩：
+这是本工程的第一个实测结论，写在这里免得以后再踩。**先说范围：以下全部是 Windows 实测；macOS 的结论相反，见本节末尾。**
+
 
 - **mixed-port（HTTP/SOCKS 入站）拿不到进程名**。`find-process-mode: always` 会让面板能看到 `process`，但规则匹配阶段不参与，`PROCESS-NAME` / `PROCESS-NAME-REGEX` / `PROCESS-PATH` 全部落到末尾 `MATCH`。实测过 5 种写法（含正则、PATH），日志一律 `match Match using DIRECT`。换成同内核的其它壳、同一入站方式，结论相同。
 - **TUN 入站能拿到进程名**，规则真的命中。同一颗内核、同一套配置，只把入站换成 TUN，日志立刻变成：
@@ -124,6 +125,22 @@ QSS 用 `string.Template` 从 `_PALETTES` 生成两套，所有颜色只在一�
 ```
 
 代价是 TUN 需要 **管理员权限**（建虚拟网卡 + 改路由表），且会全局接管流量。`PigHoush Fly.exe` 只在 `config.json` 的 `tun` 为 `true` 时请求提权；关掉 TUN 就按普通权限起，不弹 UAC。
+
+### macOS：不用 TUN 也能按进程放行
+
+mac 上同一颗内核走 mixed-port 入站就能反查到进程名（darwin 用 libproc 查 socket→pid，普通用户即可），实测 `/connections` 里能读到 `metadata.process`（如 `curl`、`Doubao Browser Helper`），日志形如：
+
+```
+[TCP] 127.0.0.1:50167(curl) --> ipinfo.io:443
+      match ProcessNameRegex(^curl) using 节点选择[🇺🇸United States 01]
+```
+
+所以 mac 版把 TUN 降级成**可选加强**（用来覆盖不读系统代理的 App 和 UDP），不装 root 内核守护也能正常用：
+
+- 界面跑在用户态（不会为了 TUN 去提权），`config.json` 的 `tun` 默认 `false`。
+- 白名单条目建议写成前缀正则，例如 `re:^Doubao`——豆包主进程叫 `Doubao`，真正发请求的是 `Doubao Browser Helper`，写死 `Doubao` 会漏掉整族。
+- 想用 TUN 才装 root 内核守护：`sudo tools/fly/install-core-daemon.sh`（安装脚本会把守护脚本拷进 `/Library/Application Support/` 再烧死路径，绝不去执行用户可写目录里的脚本）。
+- 打包：`bash tools/mac/build_app.sh` 生成 `PigHoush Fly.app`（相对路径启动器 + icns + ad-hoc 签名）。不打包直接跑 python 时，菜单栏显示 `python3`、系统也认不出这是一个应用。
 
 ## 目录
 
