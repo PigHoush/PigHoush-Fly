@@ -18,8 +18,9 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 # 1) 启动器：定位到工程根再交给自带 python
-#    顺序：PIGHOUSH_FLY_HOME 环境变量 → 安装指针文件 → 包内相对上溯三级
-#    这样同一份启动器既能原地跑（包放在工程根），也能装到 ~/Applications 双击启动。
+#    顺序：PIGHOUSH_FLY_HOME 环境变量 → 包内相对上溯三级 → 安装指针文件
+#    相对优先，便携包（自带 runtime 的那种）才不会被本机的安装指针抢走；
+#    ~/Applications 那份相对上溯会落到 /，校验不过自然落到指针。
 cat > "$BIN" <<'LAUNCH'
 #!/bin/sh
 # PigHoush Fly macOS 启动器
@@ -28,7 +29,7 @@ POINTER="$HOME/Library/Application Support/PigHoush Fly/install.path"
 HERE=$(cd "$(dirname "$0")/../../.." 2>/dev/null && pwd)
 
 find_root() {
-    for c in "$PIGHOUSH_FLY_HOME" "$( [ -f "$POINTER" ] && head -n 1 "$POINTER" )" "$HERE"; do
+    for c in "$PIGHOUSH_FLY_HOME" "$HERE" "$( [ -f "$POINTER" ] && head -n 1 "$POINTER" )"; do
         [ -n "$c" ] || continue
         if [ -x "$c/runtime/python/bin/python3" ] && [ -f "$c/app/main.pyw" ]; then
             printf '%s' "$c"
