@@ -25,3 +25,5 @@ _tools/
 
 # macOS 应用包属于打包产物，不入库（用 tools/mac/build_app.sh 现生成）
 *.app/
+
+!/.gitattributes
