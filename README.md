@@ -180,7 +180,7 @@ PigHoush Fly\
   logs\core-YYYYMMDD.log 内核日志
   logs\app-YYYYMMDD.log  程序自身的未捕获异常（pythonw 没有 stderr，靠它留痕）
   app\                   cfg.py / core.py / winproxy.py / subs.py / nodes.py / appnames.py / updater.py / ui.py / main.pyw / launcher.cs
-  app\assets\            品牌 logo（logo.png 方形透明版 / logo-white.png / logo-dark.png）+ 系统图标 app.ico（深底白墨）/ app-dark.ico（浅底黑墨）
+  app\assets\            品牌 logo（logo.png 方形透明版 / logo-white.png / logo-dark.png）+ 系统图标 app.ico（深底白墨）/ app-dark.ico（浅底黑墨）+ 快捷方式透明标 shortcut-white.ico / shortcut-black.ico
   build-exe.bat          改过 app\launcher.cs 或图标后跑一次，用系统自带 csc.exe 重编译 exe
   launch.vbs             兜底入口：wscript 执行，零控制台，不需要 .NET
   start.bat              脚本入口，优先转 exe、没有 exe 就转 launch.vbs（bat 本身仍会闪一下 cmd）
