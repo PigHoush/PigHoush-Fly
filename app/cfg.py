@@ -3,7 +3,7 @@ import json
 import os
 import pathlib
 
-VERSION = "0.8.0"  # 与 更新日志.md 顶部一致
+VERSION = "0.9.0"  # 与 更新日志.md 顶部一致
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CONFIG_PATH = ROOT / "config.json"
@@ -43,6 +43,7 @@ DEFAULTS = {
     "auto_test_min": 0,       # 节点页定时测速（分钟），0 = 关闭
     "system_proxy_on_exit": "restore",
     "start_min": False,       # 启动时直接缩到托盘，不弹窗口（开机自启场景用）
+    "check_update_on_start": True,   # 启动后后台查一次 GitHub 最新 Release（只在界面提示，不自动安装）
     "test_url": "http://www.gstatic.com/generate_204",   # 节点测速地址，机场对默认地址不通时可换
     "log_level": "info",      # 内核日志级别：info / debug / warning / error
     # —— 进程内分流（0.7.0）——
@@ -139,6 +140,7 @@ _TYPES = {
     "run_at_login": str,
     "system_proxy_on_exit": str,
     "start_min": bool,
+    "check_update_on_start": bool,
     "test_url": str,
     "log_level": str,
     "split_domestic": bool,

@@ -89,6 +89,17 @@ QSS 用 `string.Template` 从 `_PALETTES` 生成两套，所有颜色只在一�
 - 换完会主动提醒：内核在跑时概览状态卡亮一行橙色「订阅已自动更新（节点 x 个 / 组 y 个），点「重载规则」生效」，同时弹一个托盘气泡；点过重载这行就消失。内核没跑就不提醒，下次启动自然用新的。
 - 间隔写在 `config.json` 的 `auto_update_hours`（0 = 关闭）。
 
+## 工具自身更新（0.9.0）
+
+概览页最底下有一张「版本与更新」卡：显示当前版本和仓库 `PigHoush/PigHoush-Fly`，点「检查更新」去 GitHub 取最新 Release。
+
+- **版本来源**：先看 `https://github.com/PigHoush/PigHoush-Fly/releases/latest` 的 302 跳转拿 tag（不限额，实测 0.4–0.6 s），失败再回退 `api.github.com` 的最新 Release（匿名接口每小时 60 次，本机实测经常被限流）。内核在跑时走本机代理口，否则依次试系统代理和直连。
+- **有新版时**：状态行变橙「发现新版本 vX（当前 v0.9.x）」，出现主按钮「立即更新到 vX」。点它先弹一次确认（写明仓库地址、以及 `config.json`、`profiles\`、`logs\` 不会被覆盖），确认后后台下载 `PigHoushFly-win-<版本>.zip`（支持断点续传，进度条按 MB 显示），用同名 `.sha256` 校验通过，再解压到 `runtime\update\stage-<版本>\`。
+- **替换流程**：按「退出时还原系统代理」的设置先还原代理 → 停内核 → 写 `runtime\update\apply_update.ps1` 并脱离启动 → Fly 自己退出。脚本等旧 Fly 进程和旧内核都退出后，用 `robocopy /E` 把新文件覆盖进安装目录；只按文件名排除 `config.json`、`version.txt`、`appnames.json`、`selftest.txt`、`launch_check.txt`、`fly.lock`，也不会删安装目录里多出来的文件。复制成功会清掉 `runtime\update\` 里的 stage 和 zip，失败则保留以便重试。最后重新拉起 `PigHoush Fly.exe`（没有 exe 就用 `launch.vbs`）。脚本日志在 `runtime\update\update.log`，用系统自带的 Windows PowerShell 5.1 执行，不依赖 pwsh。
+- **启动时自动检查**：卡上的「启动时自动检查更新」对应 `config.json` 的 `check_update_on_start`（默认 `true`）。启动 6 秒后后台查一次，**只提示不自动装**：日志写 `[UPD]` 行，有新版时状态行变橙并弹托盘气泡。
+- **发版约定**：Release tag 用 `vX.Y.Z`；Windows 附件命名 `PigHoushFly-win-<版本>.zip` + `PigHoushFly-win-<版本>.zip.sha256`（内容是 `<64位hex>  <文件名>`），zip 内顶层目录为 `PigHoushFly\`。下载后会读解压出来的 `app\cfg.py` 版本号自检，和 tag 不一致直接报错、不替换。缺 zip 或 sha256 附件也只报错不更新。
+- **macOS**：目前只查版本，有新版时提示去发布页，不做一键替换。
+
 ## 开机自启
 
 `config.json` 的 `run_at_login` 是三档字符串，界面上是一个下拉：
@@ -165,9 +176,10 @@ PigHoush Fly\
   runtime\python\      自带 CPython 3.13.11 + PySide6-Essentials + PyYAML（不再引用别的工具的解释器）
   runtime\selftest.txt 最近一次 --selftest 的结果
   runtime\appnames.json 进程中文名缓存（开始菜单 / 卸载注册表 / 版本资源三层，7 天重建）
+  runtime\update\       工具自身更新的临时目录（下载的 zip、stage-<版本>\、apply_update.ps1、update.log；替换成功后自动清掉）
   logs\core-YYYYMMDD.log 内核日志
   logs\app-YYYYMMDD.log  程序自身的未捕获异常（pythonw 没有 stderr，靠它留痕）
-  app\                   cfg.py / core.py / winproxy.py / subs.py / nodes.py / appnames.py / ui.py / main.pyw / launcher.cs
+  app\                   cfg.py / core.py / winproxy.py / subs.py / nodes.py / appnames.py / updater.py / ui.py / main.pyw / launcher.cs
   app\assets\            品牌 logo（logo.png 方形透明版 / logo-white.png / logo-dark.png / app.ico）
   build-exe.bat          改过 app\launcher.cs 或图标后跑一次，用系统自带 csc.exe 重编译 exe
   launch.vbs             兜底入口：wscript 执行，零控制台，不需要 .NET
@@ -269,6 +281,7 @@ DOMAIN-SUFFIX,pypi.org,节点选择
 7. 改完白名单点「重载规则」（走重启内核语义，0.2–0.3 s）
 8. 想让它定期自己拉订阅：订阅页「订阅自动更新」选间隔（每 6/12/24/48 小时）。它只换订阅文件，**不会自动重载内核**，换完记得回概览点一次「重载规则」
 9. 想确认自己从哪出去：概览/仪表盘的「出口」一行显示最终叶子节点名 + 出口 IP 与地区，点「刷新出口」可手动更新（自动 30 秒节流）
+10. 想升级 Fly 自己：概览页底部「版本与更新」→「检查更新」→ 有新版时点「立即更新到 vX」。确认后工具会自己下载、校验、退出、替换并重启；`config.json`、`profiles\`、`logs\` 不动。不想每次启动都查，取消勾选「启动时自动检查更新」即可
 
 ## 订阅
 
@@ -296,6 +309,7 @@ DOMAIN-SUFFIX,pypi.org,节点选择
 - 节点质量会干扰验证：同一节点对 `google.com` 可能 TLS 失败（curl exit 35）而对 `gstatic` 正常。**验证别用 200/000 判断，读内核日志的 `match` 行**。
 - 内核版本不跟本工程走，换 `core\mihomo.exe` 即可。
 - **开机自启分两档**：普通档只拉起界面，TUN 仍要自己以管理员运行；计划任务档（`run_at_login: "task"`）是 ONLOGON + 最高权限，开机即带 TUN，但创建这条任务需要一次管理员权限。
+- **工具自身更新只在 Windows 一键替换**：macOS 版只查版本、提示去发布页；更新脚本用 Windows PowerShell 5.1。下载源是 GitHub Release，网络不通时状态行会直接报错，不影响 Fly 现有版本继续用。
 - **与其它代理软件同时开会叠加**：两家都改成系统代理/都开 TUN 时会互相覆盖，用一个关一个。
 - **系统代理会绕开进程规则**：豆包/夸克这类 Chromium 壳读系统代理。系统代理指向别的软件（例如某个本地 HTTP 代理端口）时，它们的流量从 HTTP 代理口进内核，进程名缺失，白名单和进程内分流**都不生效**。底部地址栏会直接报这句。要按进程分流，就关掉系统代理、只走 TUN。
 

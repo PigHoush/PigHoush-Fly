@@ -28,6 +28,7 @@ import appnames
 import cfg as C
 import nodes
 import subs
+import updater
 import winproxy
 from core import Api, ApiError, Core, daemon_installed as _daemon_ready, resolve_proxy_leaf
 
@@ -575,6 +576,53 @@ class _CoreTask(QRunnable):
             self.sig.done.emit(self.op, True, "")
 
 
+class _UpdateCheckSignals(QObject):
+    done = Signal(object, str)   # (Release 信息或 None, 错误)
+
+
+class _UpdateCheckTask(QRunnable):
+    """后台读 GitHub 仓库最新 Release；网络最长 10 秒，不占 UI 线程。"""
+
+    def __init__(self, proxy_port: int, sig: _UpdateCheckSignals):
+        super().__init__()
+        self.proxy_port = proxy_port
+        self.sig = sig
+
+    def run(self):
+        try:
+            rel = updater.latest_release(self.proxy_port)
+            self.sig.done.emit(rel, "")
+        except Exception as e:                                 # noqa: BLE001
+            self.sig.done.emit(None, str(e)[:300])
+
+
+class _UpdateDownloadSignals(QObject):
+    progress = Signal(int, int)   # (已下载字节, 总字节；总字节未知时 0)
+    done = Signal(object, str)    # (待安装信息 dict 或 None, 错误)
+
+
+class _UpdateDownloadTask(QRunnable):
+    """后台下载更新包 → 校验 SHA256 → 解压到 runtime\\update\\stage-<版本>。"""
+
+    def __init__(self, release: dict, proxy_port: int, update_dir: pathlib.Path,
+                 sig: _UpdateDownloadSignals):
+        super().__init__()
+        self.release = release
+        self.proxy_port = proxy_port
+        self.update_dir = update_dir
+        self.sig = sig
+
+    def run(self):
+        try:
+            info = updater.prepare_update(
+                self.release, self.update_dir, proxy_port=self.proxy_port,
+                progress=lambda done, total: self.sig.progress.emit(int(done), int(total or 0)),
+            )
+            self.sig.done.emit(info, "")
+        except Exception as e:                                 # noqa: BLE001
+            self.sig.done.emit(None, str(e)[:400])
+
+
 class MainWindow(QMainWindow):
     core_log_line = Signal(str)
 
@@ -639,6 +687,10 @@ class MainWindow(QMainWindow):
         self._run_start = 0.0             # 本次内核启动时间（仪表盘算运行时长）
         self._run_up = 0                  # 本次运行累计上行字节
         self._run_down = 0
+        self._update_busy = False         # 正在查更新 / 下载更新包
+        self._update_info = None          # 查到的新版本 Release（等用户点「立即更新」）
+        self._update_check_sig = None     # 信号对象要留引用，否则被 GC 掉收不到回调
+        self._update_dl_sig = None
 
         self.theme = str(self.cfg.get("theme") or "dark")
         self.setWindowTitle("PigHoush Fly")
@@ -673,6 +725,11 @@ class MainWindow(QMainWindow):
         self.upd_timer.timeout.connect(self._maybe_auto_update)
         self.upd_timer.start()
         QTimer.singleShot(4000, self._maybe_auto_update)
+
+        # 程序自动更新：启动 6 秒后静默查一次 GitHub 最新 Release；
+        # 查到新版本只在「版本与更新」卡和托盘提示，不会自己装（要用户点「立即更新」）
+        if bool(self.cfg.get("check_update_on_start", True)):
+            QTimer.singleShot(6000, lambda: self._check_update(manual=False))
 
         if self.cfg.get("autostart"):
             QTimer.singleShot(600, self._start_core)
@@ -1176,6 +1233,56 @@ class MainWindow(QMainWindow):
         self.logbox.setFixedHeight(132)
         logcard.layout_.addWidget(self.logbox)
         outer.addWidget(logcard)
+
+        # 版本与更新：从 GitHub 仓库最新 Release 取版本，点一下下载、校验 SHA256 并替换自身
+        upcard = Card()
+        upcard.section("版本与更新")
+        urow = QHBoxLayout()
+        urow.addWidget(QLabel("当前版本"))
+        self.lab_update_ver = QLabel(f"v{C.VERSION}")
+        self.lab_update_ver.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        urow.addWidget(self.lab_update_ver)
+        lab_repo = QLabel(f"仓库 {updater.REPO}")
+        lab_repo.setObjectName("sub")
+        urow.addSpacing(10)
+        urow.addWidget(lab_repo)
+        urow.addStretch(1)
+        self.btn_update_check = QPushButton("检查更新")
+        self.btn_update_check.setObjectName("ghost")
+        self.btn_update_check.setToolTip("读取 GitHub 仓库最新 Release 的版本号")
+        self.btn_update_check.clicked.connect(lambda: self._check_update(manual=True))
+        urow.addWidget(self.btn_update_check)
+        upcard.layout_.addLayout(urow)
+
+        self.lab_update_status = QLabel("尚未检查更新")
+        self.lab_update_status.setObjectName("sub")
+        self.lab_update_status.setWordWrap(True)
+        self.lab_update_status.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        upcard.layout_.addWidget(self.lab_update_status)
+
+        self.pb_update = QProgressBar()
+        self.pb_update.setRange(0, 1000)
+        self.pb_update.setTextVisible(False)
+        self.pb_update.setVisible(False)
+        upcard.layout_.addWidget(self.pb_update)
+
+        urow2 = QHBoxLayout()
+        self.btn_update_go = QPushButton("立即更新")
+        self.btn_update_go.setObjectName("primary")
+        self.btn_update_go.setVisible(False)
+        self.btn_update_go.clicked.connect(self._start_update)
+        urow2.addWidget(self.btn_update_go)
+        self.cb_update_auto = QCheckBox("启动时自动检查更新")
+        self.cb_update_auto.setToolTip(
+            "启动 6 秒后在后台查一次 GitHub 最新版本；发现新版本会在托盘提示并亮出「立即更新」按钮。\n"
+            "只检查、不自动安装；勾选状态记在 config.json 的 check_update_on_start。"
+        )
+        self.cb_update_auto.setChecked(bool(self.cfg.get("check_update_on_start", True)))
+        self.cb_update_auto.stateChanged.connect(self._save_update_auto)
+        urow2.addWidget(self.cb_update_auto)
+        urow2.addStretch(1)
+        upcard.layout_.addLayout(urow2)
+        outer.addWidget(upcard)
 
         self.page_overview = page_overview
         # 概览页是整窗最高的一页（控制卡三行 + 白名单 + 曲线 + 日志），
@@ -3461,6 +3568,169 @@ class MainWindow(QMainWindow):
                 subprocess.run(["open", str(path)], check=False)   # macOS 用 open 调 Finder
         except Exception as e:             # noqa: BLE001
             self.log(f"[ERR] 打开目录失败：{e}")
+
+    # ---------------- 版本与更新 ----------------
+    def _save_update_auto(self, *_):
+        self.cfg["check_update_on_start"] = bool(self.cb_update_auto.isChecked())
+        C.save(self.cfg)
+        self.log("启动时自动检查更新：" + ("开" if self.cfg["check_update_on_start"] else "关"))
+
+    def _update_set_status(self, text: str, tone: str = ""):
+        """tone: "" 普通灰字 / "warn" 橙色（有新版本）/ "err" 红色（失败）。"""
+        color = {"warn": "#d99b2b", "err": "#e05561"}.get(tone, "")
+        self.lab_update_status.setStyleSheet(f"color:{color};" if color else "")
+        self.lab_update_status.setText(text)
+
+    def _check_update(self, manual: bool = False):
+        if self._update_busy:
+            return
+        self._update_busy = True
+        self.btn_update_check.setEnabled(False)
+        self.btn_update_check.setText("检查中…")
+        self.btn_update_go.setEnabled(False)
+        if manual:
+            self._update_set_status("正在检查 GitHub 最新版本…")
+        sig = _UpdateCheckSignals(self)
+        sig.done.connect(lambda rel, err: self._on_update_checked(manual, rel, err))
+        self._update_check_sig = sig      # 留引用，否则信号对象被 GC 掉就收不到回调
+        port = int(self.cfg.get("port", 7899)) if self.core.is_running() else 0
+        self._pool.start(_UpdateCheckTask(port, sig))
+
+    def _on_update_checked(self, manual: bool, rel, err: str):
+        self._update_busy = False
+        self.btn_update_check.setEnabled(True)
+        self.btn_update_check.setText("检查更新")
+        self.btn_update_go.setEnabled(True)
+        cur = C.VERSION
+        if err or not rel:
+            msg = f"检查更新失败：{err or '未知错误'}"
+            if manual:
+                self._update_set_status(msg, "err")
+                self.log("[WARN] " + msg)
+            else:
+                self.log("[WARN] 自动检查更新失败：" + (err or "未知错误"))
+            return
+        ver = str(rel.get("version") or "")
+        if not updater.is_newer(ver, cur):
+            self._update_info = None
+            self.btn_update_go.setVisible(False)
+            self._update_set_status(f"已是最新版本 v{cur}")
+            if manual:
+                self.log(f"[UPD] 已是最新版本 v{cur}（仓库最新 v{ver}）")
+            return
+        self._update_info = rel
+        if updater.SUPPORTED:
+            self._update_set_status(f"发现新版本 v{ver}（当前 v{cur}）", "warn")
+            self.btn_update_go.setText(f"立即更新到 v{ver}")
+            self.btn_update_go.setVisible(True)
+        else:
+            # macOS 等平台只查不替：.app 的替换流程没在真机验证过，给发布页手动下载
+            self.btn_update_go.setVisible(False)
+            self._update_set_status(
+                f"发现新版本 v{ver}（当前 v{cur}）；当前系统请到发布页手动下载："
+                f"{rel.get('html_url', '')}",
+                "warn",
+            )
+        self.log(f"[UPD] 发现新版本 v{ver}（当前 v{cur}）")
+        if not manual:
+            tip = (f"发现新版本 v{ver}，可在「概览 → 版本与更新」一键更新"
+                   if updater.SUPPORTED else f"发现新版本 v{ver}，请到 GitHub 发布页下载")
+            self._bubble("PigHoush Fly", tip)
+
+    def _start_update(self):
+        rel = self._update_info
+        if not rel or self._update_busy:
+            return
+        ver = str(rel.get("version") or "")
+        cur = C.VERSION
+        ans = QMessageBox.question(
+            self, "更新 PigHoush Fly",
+            f"将把 PigHoush Fly 从 v{cur} 更新到 v{ver}。\n\n"
+            f"更新包来自 GitHub 仓库 {updater.REPO} 的 Release，下载后会校验 SHA256。\n"
+            "下载期间内核照常运行；下载完成后会停止内核、还原系统代理、替换程序文件并自动重启。\n"
+            "config.json、profiles\\、logs\\ 等个人数据不会被覆盖。\n\n现在开始下载并更新？",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes,
+        )
+        if ans != QMessageBox.Yes:
+            return
+        self._update_busy = True
+        self.btn_update_check.setEnabled(False)
+        self.btn_update_go.setEnabled(False)
+        self.pb_update.setVisible(True)
+        self.pb_update.setValue(0)
+        self._update_set_status(f"正在下载更新包 v{ver}…")
+        sig = _UpdateDownloadSignals(self)
+        sig.progress.connect(self._on_update_progress)
+        sig.done.connect(self._on_update_downloaded)
+        self._update_dl_sig = sig
+        port = int(self.cfg.get("port", 7899)) if self.core.is_running() else 0
+        self._pool.start(_UpdateDownloadTask(rel, port, updater.update_dir_of(self.root), sig))
+
+    def _on_update_progress(self, done: int, total: int):
+        if not self._update_busy:
+            return
+        if total > 0:
+            self.pb_update.setValue(max(0, min(1000, int(done * 1000 / total))))
+            self._update_set_status(
+                f"正在下载更新包… {done // 1048576} / {total // 1048576} MB"
+            )
+        else:
+            self._update_set_status(f"正在下载更新包… {done // 1048576} MB")
+
+    def _on_update_downloaded(self, info, err: str):
+        self._update_busy = False
+        if err or not info:
+            self.pb_update.setVisible(False)
+            self.btn_update_check.setEnabled(True)
+            self.btn_update_go.setEnabled(True)
+            msg = f"下载更新失败：{err or '未知错误'}"
+            self._update_set_status(msg, "err")
+            self.log("[ERR] " + msg)
+            return
+        ver = str(info.get("version") or "")
+        self._update_set_status(f"v{ver} 已下载并通过 SHA256 校验，正在替换程序…")
+        self.log(f"[UPD] 更新包就绪：{info.get('payload')}")
+        self._apply_update(info)
+
+    def _apply_update(self, info: dict) -> bool:
+        """停内核/还原系统代理 → 写替换脚本并脱离启动 → 退出自己（新版本由脚本拉起）。
+
+        任何一步没起来就恢复界面、不退出，保证用户不会落到「程序退了又没人拉起来」。
+        """
+        ver = str(info.get("version") or "")
+        core_pid = 0
+        try:
+            proc = getattr(self.core, "proc", None)
+            if proc is not None:
+                core_pid = int(proc.pid)
+        except Exception:                                      # noqa: BLE001
+            core_pid = 0
+        try:
+            if self.cfg.get("system_proxy_on_exit") == "restore":
+                try:
+                    winproxy.restore(self.root)
+                except Exception:                              # noqa: BLE001
+                    pass
+            try:
+                self.core.stop("自动更新")
+            except Exception:                                  # noqa: BLE001
+                pass
+            script = updater.write_apply_script(
+                self.root, info["payload"], info["zip"], info["stage"],
+                wait_pid=os.getpid(), wait_core_pid=core_pid, version=ver,
+            )
+            updater.launch_apply(script)
+        except Exception as e:                                 # noqa: BLE001
+            self.pb_update.setVisible(False)
+            self.btn_update_check.setEnabled(True)
+            self.btn_update_go.setEnabled(True)
+            msg = f"启动更新失败：{str(e)[:200]}"
+            self._update_set_status(msg, "err")
+            self.log("[ERR] " + msg)
+            return False
+        self.log(f"[UPD] 正在更新到 v{ver}：替换脚本 {script} 已启动，程序退出后自动替换并重启")
+        self._quit()
+        return True
 
     def _show(self):
         self.showNormal()
