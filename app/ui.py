@@ -17,7 +17,7 @@ from PySide6.QtCore import QObject, QRunnable, Qt, QThreadPool, QTimer, Signal
 from PySide6.QtGui import (QAction, QBrush, QColor, QFont, QIcon, QLinearGradient,
                               QPainter, QPainterPath, QPen, QPixmap)
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QCheckBox, QComboBox, QFrame, QHBoxLayout,
+    QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QFrame, QHBoxLayout,
     QHeaderView, QInputDialog, QLabel, QLineEdit, QListWidget, QMainWindow, QMenu, QMessageBox,
     QPlainTextEdit, QProgressBar, QPushButton, QScrollArea, QSpinBox, QSplitter,
     QSizePolicy, QSystemTrayIcon, QTabWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
@@ -44,43 +44,57 @@ import string
 # 色板两套：深色基准取 base.css 的 :root，浅色取 theme-light.css
 _PALETTES = {
     "dark": {
-        "bg": "#16181d", "card": "#1f2229", "field": "#262a33",
-        "line": "#2e323c", "line2": "#3a3f4a",
-        "text": "#e8eaef", "muted": "#9aa1ad", "dim": "#7a828e",
-        "topbar": "#0f1218", "hover": "#2e323c", "press": "#22262e",
-        "head": "#22262e", "log": "#1a1d23",
-        "scroll": "rgba(148,163,184,56)",
-        "sel": "#262a33",
+        "bg": "#0d1117", "card": "#161d28", "field": "#1e2836",
+        "line": "#283446", "line2": "#35465c",
+        "text": "#eef5ff", "muted": "#9fb1c7", "dim": "#72849b",
+        "topbar": "#0b1017", "sidebar": "#0b1017",
+        "hover": "#263447", "press": "#182230",
+        "head": "#1a2330", "log": "#0f1621",
+        "scroll": "rgba(160,177,199,66)",
+        "sel": "#22344b", "nav_active": "#1b2d43",
+        "hero_from": "#142b47", "hero_to": "#151c26", "hero_border": "#2d4a6c",
         "danger_bg": "#2a1b1e", "danger_line": "#6b2f36", "danger": "#f87171",
         "primary_hover": "#63a9ee",
     },
     "light": {
-        "bg": "#f2f7fc", "card": "#ffffff", "field": "#f7fbfe",
-        "line": "#d6e7f4", "line2": "#bbd9f0",
-        "text": "#2f4356", "muted": "#64788c", "dim": "#9db4c6",
-        "topbar": "#f2f7fc", "hover": "#f7fbfe", "press": "#eff6fc",
-        "head": "#f7fbfe", "log": "#f7fbfe",
-        "scroll": "rgba(120,150,175,76)",
-        "sel": "#e3effa",
+        "bg": "#f4f8fd", "card": "#ffffff", "field": "#f7fbff",
+        "line": "#dce8f5", "line2": "#c3d9ee",
+        "text": "#1c2e42", "muted": "#5f748a", "dim": "#93a7bb",
+        "topbar": "#f8fbff", "sidebar": "#f8fbff",
+        "hover": "#eef5fd", "press": "#e5f0fb",
+        "head": "#f3f8fe", "log": "#f7fbff",
+        "scroll": "rgba(120,150,175,80)",
+        "sel": "#e1eefb", "nav_active": "#e4f0fc",
+        "hero_from": "#e4f2ff", "hero_to": "#ffffff", "hero_border": "#c4dcf2",
         "danger_bg": "#fdecef", "danger_line": "#fbc8d1", "danger": "#c5304e",
         "primary_hover": "#3f8bdb",
     },
 }
 
-_STYLE_TPL = string.Template("""/* PigHoush Fly —— 对齐 _PigHoush UI 基座（深色取 base.css / 浅色取 theme-light.css） */
+_STYLE_TPL = string.Template("""/* PigHoush Fly —— FlClash 式侧栏/卡片，色板集中在 _PALETTES */
 QWidget { background:$bg; color:$text; font-family:$fontstack; font-size:13px; }
-QFrame#card { background:$card; border:1px solid $line; border-radius:12px; }
+QFrame#card { background:$card; border:1px solid $line; border-radius:16px; }
+QFrame#hero { background:qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 $hero_from, stop:1 $hero_to); border:1px solid $hero_border; border-radius:18px; }
+QFrame#sidebar { background:$sidebar; border:none; border-right:1px solid $line; }
+QFrame#sidecard { background:$field; border:1px solid $line; border-radius:12px; }
+QFrame#statusPill { background:$card; border:1px solid $line; border-radius:16px; }
+QFrame#pagehead { background:transparent; border:none; }
+QWidget#brandText { background:transparent; }
 QFrame#topbar { background:$topbar; border:none; border-bottom:1px solid $line; }
 QLabel#title { font-size:19px; font-weight:700; color:$text; background:transparent; letter-spacing:0.3px; }
 QLabel#sub { color:$dim; font-size:11.5px; background:transparent; letter-spacing:0.4px; }
 QLabel#sec { color:$muted; font-size:11.5px; font-weight:600; letter-spacing:1.2px; background:transparent; }
+QLabel#pageTitle { font-size:24px; font-weight:700; color:$text; background:transparent; letter-spacing:0.2px; }
+QLabel#pageSub { color:$dim; font-size:12px; background:transparent; }
+QLabel#sideValue { color:$text; font-size:12.5px; background:transparent; font-family:Consolas; }
+QLabel#statusText { color:$muted; font-size:12px; font-weight:600; background:transparent; }
 QLabel { background:transparent; }
-QLabel#metric { font-size:18px; font-weight:600; color:$text; background:transparent; }
+QLabel#metric { font-size:22px; font-weight:600; color:$text; background:transparent; }
 QLabel#dot_on { color:#3DBB86; font-size:16px; background:transparent; }
 QLabel#dot_off { color:$dim; font-size:16px; background:transparent; }
 QCheckBox#proc { color:$text; }
 QCheckBox#procdim { color:$dim; }
-QPushButton { background:$field; border:1px solid $line2; border-radius:8px; padding:6px 14px; color:$text; }
+QPushButton { background:$field; border:1px solid $line2; border-radius:10px; padding:7px 14px; color:$text; }
 QPushButton:hover { background:$hover; border-color:#4E9BE8; }
 QPushButton:pressed { background:$press; }
 QPushButton:disabled { color:$dim; border-color:$line; }
@@ -88,17 +102,23 @@ QPushButton#primary { background:#4E9BE8; border:1px solid #4E9BE8; color:#fffff
 QPushButton#primary:hover { background:$primary_hover; border-color:$primary_hover; }
 QPushButton#ghost { background:transparent; border:1px solid $line2; color:$muted; font-weight:600; }
 QPushButton#ghost:hover { color:#4E9BE8; border-color:#4E9BE8; background:$hover; }
+QPushButton#icon { background:transparent; border:1px solid $line2; border-radius:17px; padding:0; color:$muted; font-size:15px; }
+QPushButton#icon:hover { color:#4E9BE8; border-color:#4E9BE8; background:$hover; }
 QPushButton#danger { background:$danger_bg; border:1px solid $danger_line; color:$danger; }
 QPushButton#danger:hover { border-color:$danger; }
-QLineEdit, QSpinBox, QComboBox { background:$field; border:1px solid $line2; border-radius:8px; padding:5px 8px; color:$text; selection-background-color:#4E9BE8; }
+QPushButton#nav { background:transparent; border:1px solid transparent; border-radius:12px; padding:10px 14px; color:$muted; text-align:left; font-weight:600; }
+QPushButton#nav:hover { background:$hover; color:$text; border-color:$line; }
+QPushButton#nav:checked { background:$nav_active; color:$text; border-color:$line2; }
+QPushButton#nav[compact="true"] { text-align:center; padding-left:0; font-size:17px; }
+QLineEdit, QSpinBox, QComboBox { background:$field; border:1px solid $line2; border-radius:10px; padding:6px 10px; color:$text; selection-background-color:#4E9BE8; }
 QLineEdit:focus, QSpinBox:focus, QComboBox:focus { border-color:#4E9BE8; }
 QComboBox::drop-down { border:none; width:18px; }
 QComboBox QAbstractItemView { background:$card; border:1px solid $line2; selection-background-color:$sel; color:$text; }
-QPlainTextEdit { background:$log; border:1px solid $line; border-radius:10px; color:$muted; font-family:Consolas; font-size:12px; selection-background-color:#4E9BE8; }
+QPlainTextEdit { background:$log; border:1px solid $line; border-radius:12px; color:$muted; font-family:Consolas; font-size:12px; selection-background-color:#4E9BE8; }
 QTableWidget { background:$card; border:none; gridline-color:$line; selection-background-color:$sel; selection-color:$text; color:$text; }
 QTableWidget::item { padding:4px 6px; }
 QHeaderView::section { background:$head; color:$muted; border:none; border-bottom:1px solid $line; padding:6px; font-size:12px; }
-QListWidget { background:$card; border:1px solid $line; border-radius:10px; color:$text; }
+QListWidget { background:$card; border:1px solid $line; border-radius:12px; color:$text; }
 QListWidget::item { padding:7px 6px; color:$muted; }
 QListWidget::item:selected { background:$sel; color:$text; border-left:2px solid #4E9BE8; }
 QTabWidget::pane { border:none; background:$bg; }
@@ -562,8 +582,16 @@ class MainWindow(QMainWindow):
     MIN_W = 760
     MIN_H = 560
     # 理想尺寸：屏幕上放得下就用它，放不下按可用区域等比收，收不过最小阈值就停在阈值
-    PREF_W = 920
-    PREF_H = 936
+    PREF_W = 1080
+    PREF_H = 960
+    PAGE_SUBS = (
+        "内核状态、出口与流量一览",
+        "运行控制、白名单、系统代理与日志",
+        "订阅源、流量与自动更新",
+        "策略组、节点与延迟测速",
+        "实时连接与进程带宽",
+        "当前生效的分流规则",
+    )
 
     def __init__(self):
         super().__init__()
@@ -674,46 +702,153 @@ class MainWindow(QMainWindow):
             fg.moveCenter(av.center())
             self.move(fg.topLeft())
 
-    def _build_topbar(self) -> QFrame:
-        """基座顶栏：品牌区（logo + 名称 + 副标题）+ 监控条 + 状态。"""
-        bar = QFrame()
-        bar.setObjectName("topbar")
-        bar.setFixedHeight(66)
-        row = QHBoxLayout(bar)
-        row.setContentsMargins(18, 9, 18, 9)
-        row.setSpacing(13)
+    def _build_sidebar(self) -> QFrame:
+        """FlClash 式侧栏：品牌 + 页面导航 + 本地代理小卡。窄窗口收成图标栏。"""
+        side = QFrame()
+        side.setObjectName("sidebar")
+        self.sidebar = side
+        side.setFixedWidth(220)
+        outer = QVBoxLayout(side)
+        outer.setContentsMargins(14, 18, 14, 16)
+        outer.setSpacing(8)
 
+        brand = QHBoxLayout()
+        brand.setSpacing(10)
         logo = QLabel()
         self.logo_lab = logo
-        logo.setPixmap(icon_pixmap(42, getattr(self, "theme", "dark")))
-        logo.setFixedSize(42, 42)
+        logo.setPixmap(icon_pixmap(40, getattr(self, "theme", "dark")))
+        logo.setFixedSize(40, 40)
         logo.setStyleSheet("background:transparent;")
-        row.addWidget(logo)
-
-        tbox = QVBoxLayout()
-        tbox.setSpacing(1)
+        brand.addWidget(logo)
+        self.brand_text = QWidget()
+        self.brand_text.setObjectName("brandText")
+        bt = QVBoxLayout(self.brand_text)
+        bt.setContentsMargins(0, 0, 0, 0)
+        bt.setSpacing(0)
         t = QLabel('PigHoush <span style="color:#4E9BE8;">Fly</span>')
         t.setObjectName("title")
-        tbox.addWidget(t)
+        bt.addWidget(t)
         self.sub = QLabel("mihomo 内核 · 按进程放行")
         self.sub.setObjectName("sub")
-        tbox.addWidget(self.sub)
+        bt.addWidget(self.sub)
+        brand.addWidget(self.brand_text)
+        brand.addStretch(1)
+        outer.addLayout(brand)
+
+        self.nav_section = QLabel("导航")
+        self.nav_section.setObjectName("sec")
+        self.nav_section.setContentsMargins(6, 12, 0, 2)
+        outer.addWidget(self.nav_section)
+
+        nav_specs = [
+            ("◉", "仪表盘"), ("▦", "概览"), ("☁", "订阅"),
+            ("⇄", "节点"), ("⇅", "连接"), ("≡", "规则"),
+        ]
+        self.nav_buttons = []
+        self.nav_group = QButtonGroup(self)
+        self.nav_group.setExclusive(True)
+        for i, (icon, label) in enumerate(nav_specs):
+            btn = QPushButton(f"{icon}  {label}")
+            btn.setObjectName("nav")
+            btn.setCheckable(True)
+            btn.setMinimumHeight(42)
+            btn.setCursor(Qt.PointingHandCursor)
+            btn.setToolTip(label)
+            btn.clicked.connect(lambda _=False, idx=i: self.tabs.setCurrentIndex(idx))
+            self.nav_group.addButton(btn, i)
+            outer.addWidget(btn)
+            self.nav_buttons.append((btn, icon, label))
+
+        outer.addStretch(1)
+        self.sidecard = QFrame()
+        self.sidecard.setObjectName("sidecard")
+        sl = QVBoxLayout(self.sidecard)
+        sl.setContentsMargins(12, 10, 12, 10)
+        sl.setSpacing(2)
+        cap = QLabel("本地代理")
+        cap.setObjectName("sub")
+        sl.addWidget(cap)
+        self.side_addr = QLabel(f"127.0.0.1:{self.cfg.get('port', 7899)}")
+        self.side_addr.setObjectName("sideValue")
+        sl.addWidget(self.side_addr)
+        outer.addWidget(self.sidecard)
+        return side
+
+    def _build_page_header(self) -> QFrame:
+        """内容区顶部：页面标题 + 状态胶囊 + 主题按钮。"""
+        bar = QFrame()
+        bar.setObjectName("pagehead")
+        row = QHBoxLayout(bar)
+        row.setContentsMargins(18, 16, 18, 6)
+        row.setSpacing(12)
+        tbox = QVBoxLayout()
+        tbox.setSpacing(2)
+        self.page_title = QLabel("仪表盘")
+        self.page_title.setObjectName("pageTitle")
+        tbox.addWidget(self.page_title)
+        self.page_sub = QLabel("内核状态、出口与流量一览")
+        self.page_sub.setObjectName("pageSub")
+        tbox.addWidget(self.page_sub)
         row.addLayout(tbox)
         row.addStretch(1)
 
-        self.btn_theme = QPushButton("换成浅色皮肤")
-        self.btn_theme.setObjectName("ghost")
-        self.btn_theme.clicked.connect(self._toggle_theme)
-        row.addWidget(self.btn_theme)
-        row.addSpacing(6)
-
+        pill = QFrame()
+        pill.setObjectName("statusPill")
+        pill.setFixedHeight(32)
+        pl = QHBoxLayout(pill)
+        pl.setContentsMargins(12, 0, 12, 0)
+        pl.setSpacing(6)
         self.dot = QLabel("●")
         self.dot.setObjectName("dot_off")
-        row.addWidget(self.dot)
+        pl.addWidget(self.dot)
         self.state_lab = QLabel("已停止")
-        self.state_lab.setObjectName("sub")
-        row.addWidget(self.state_lab)
+        self.state_lab.setObjectName("statusText")
+        pl.addWidget(self.state_lab)
+        row.addWidget(pill, 0, Qt.AlignVCenter)
+        row.addSpacing(4)
+        self.btn_theme = QPushButton("◐")
+        self.btn_theme.setObjectName("icon")
+        self.btn_theme.setFixedSize(34, 34)
+        self.btn_theme.setToolTip("切换浅色/深色主题")
+        self.btn_theme.clicked.connect(self._toggle_theme)
+        row.addWidget(self.btn_theme, 0, Qt.AlignVCenter)
         return bar
+
+    def _sync_sidebar_width(self):
+        if not hasattr(self, "sidebar"):
+            return
+        compact = self.width() < 980
+        if compact == getattr(self, "_sidebar_compact", None):
+            return
+        self._sidebar_compact = compact
+        self.sidebar.setFixedWidth(68 if compact else 220)
+        if hasattr(self, "brand_text"):
+            self.brand_text.setVisible(not compact)
+        if hasattr(self, "nav_section"):
+            self.nav_section.setVisible(not compact)
+        if hasattr(self, "sidecard"):
+            self.sidecard.setVisible(not compact)
+        for btn, icon, label in getattr(self, "nav_buttons", []):
+            btn.setText(icon if compact else f"{icon}  {label}")
+            btn.setProperty("compact", bool(compact))
+            btn.setToolTip(label)
+            btn.style().unpolish(btn)
+            btn.style().polish(btn)
+
+    def _sync_nav(self, index: int):
+        for i, item in enumerate(getattr(self, "nav_buttons", [])):
+            item[0].setChecked(i == index)
+
+    def _sync_page_header(self, index: int):
+        if not hasattr(self, "page_title"):
+            return
+        self.page_title.setText(self.tabs.tabText(index))
+        subs = self.PAGE_SUBS
+        self.page_sub.setText(subs[index] if 0 <= index < len(subs) else "")
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._sync_sidebar_width()
 
     def _build(self):
         self.tabs = QTabWidget()
@@ -1061,18 +1196,28 @@ class MainWindow(QMainWindow):
         self.page_rules = self._build_rules_page()
         self.tabs.addTab(self.page_rules, "规则")
         self.tabs.currentChanged.connect(self._on_tab_changed)
+        self.tabs.tabBar().hide()      # 导航改走侧栏，保留 QTabWidget 供页面切换逻辑使用
 
         root = QWidget()
-        col = QVBoxLayout(root)
+        row = QHBoxLayout(root)
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(0)
+        row.addWidget(self._build_sidebar())
+        content = QWidget()
+        col = QVBoxLayout(content)
         col.setContentsMargins(0, 0, 0, 0)
         col.setSpacing(0)
-        col.addWidget(self._build_topbar())
+        col.addWidget(self._build_page_header())
         col.addWidget(self.tabs, 1)
+        row.addWidget(content, 1)
         self.setCentralWidget(root)
         self._sync_sub_label()
         self._build_tray()
         self._sync_labels()
         self._refresh_exit()
+        self._sync_sidebar_width()
+        self._sync_nav(self.tabs.currentIndex())
+        self._sync_page_header(self.tabs.currentIndex())
 
     # ---------------- 仪表盘页 ----------------
     def _build_dash_page(self):
@@ -1083,6 +1228,7 @@ class MainWindow(QMainWindow):
         outer.setSpacing(12)
 
         top = Card()
+        top.setObjectName("hero")
         mrow = QHBoxLayout()
         self.lab_d_dn = self._metric(mrow, "下行", "0 B/s")
         self.lab_d_up = self._metric(mrow, "上行", "0 B/s")
@@ -1102,8 +1248,10 @@ class MainWindow(QMainWindow):
         gcard = Card()
         self.graph_dash = RateGraph()
         self.graph_dash.setMinimumHeight(176)
-        # 卡片会被 stretch 拉高，曲线要跟着撑满，否则上下留一条黑边
+        # 卡片会被 stretch 拉高，曲线要跟着撑满；但给一个上限，窗口高时别让
+        # 一张空曲线卡吃掉整屏（FlClash 式的首页是卡片组，不是大图表）
         self.graph_dash.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        gcard.setMaximumHeight(360)
         gcard.layout_.addWidget(self.graph_dash)
         outer.addWidget(gcard, 1)
 
@@ -1148,6 +1296,7 @@ class MainWindow(QMainWindow):
         self.lab_d_sub.setObjectName("sub")
         scard.layout_.addWidget(self.lab_d_sub)
         outer.addWidget(scard)
+        outer.addStretch(1)
         return page
 
     def _update_dash(self, up_bps: int, down_bps: int, conn_n: int):
@@ -1782,7 +1931,9 @@ class MainWindow(QMainWindow):
         if q:
             self.lab_rules.setText(f"匹配 {shown} 条 / 共 {self.tbl_rules.rowCount()} 条")
 
-    def _on_tab_changed(self, _idx: int):
+    def _on_tab_changed(self, idx: int):
+        self._sync_nav(idx)
+        self._sync_page_header(idx)
         # 只在切到规则页时读一次，别在后台每秒轮询 /rules
         if getattr(self, "page_rules", None) is not None and self.tabs.currentWidget() is self.page_rules:
             self._load_rules()
@@ -2791,6 +2942,8 @@ class MainWindow(QMainWindow):
                 "只改白名单/规则清单时才会用到「重载规则」。")
 
     def _sync_labels(self):
+        if hasattr(self, "side_addr"):
+            self.side_addr.setText(f"127.0.0.1:{self.cfg['port']}")
         self.addr.setText(f"本地代理  127.0.0.1:{self.cfg['port']}")
         if self.cfg.get("tun"):
             # TUN 的权限归属按平台不同：Windows 是界面自己提权，macOS 是 root 内核守护
@@ -3003,9 +3156,11 @@ class MainWindow(QMainWindow):
         if app:
             app.setStyleSheet(style_for(self.theme))
         if hasattr(self, "btn_theme"):
-            self.btn_theme.setText("换成深色皮肤" if self.theme == "light" else "换成浅色皮肤")
+            self.btn_theme.setToolTip(
+                "切换到深色皮肤" if self.theme == "light" else "切换到浅色皮肤"
+            )
         if hasattr(self, "logo_lab"):
-            self.logo_lab.setPixmap(icon_pixmap(42, self.theme))
+            self.logo_lab.setPixmap(icon_pixmap(40, self.theme))
         self.setWindowIcon(app_icon(self.theme))
         if hasattr(self, "graph"):
             self.graph.set_theme(self.theme)
