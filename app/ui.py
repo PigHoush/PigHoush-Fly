@@ -168,15 +168,23 @@ else:
 ASSETS = pathlib.Path(__file__).resolve().parent / "assets"
 
 
-def icon_pixmap(size: int = 64, theme: str = "dark") -> QPixmap:
-    """品牌 logo（方形透明版）。深色皮肤用白版，浅色皮肤用黑版；读不到就退回字母 P。"""
+def icon_pixmap(size: int = 64, theme: str = "dark", dy: int = 0) -> QPixmap:
+    """品牌 logo（方形透明版）。深色皮肤用白版，浅色皮肤用黑版；读不到就退回字母 P。dy 为垂直微调（负值向上）。"""
     names = ("logo.png", "logo-white.png") if theme == "dark" else ("logo-dark.png", "logo.png")
     for name in names:
         f = ASSETS / name
         if f.exists():
             pm = QPixmap(str(f))
             if not pm.isNull():
-                return pm.scaled(size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                pm = pm.scaled(size, size, Qt.KeepAspectRatio, Qt.SmoothTransformation)
+                if dy:
+                    canvas = QPixmap(size, size)
+                    canvas.fill(Qt.transparent)
+                    p = QPainter(canvas)
+                    p.drawPixmap(0, dy, pm)
+                    p.end()
+                    return canvas
+                return pm
     pm = QPixmap(size, size)
     pm.fill(Qt.transparent)
     p = QPainter(pm)
@@ -774,7 +782,7 @@ class MainWindow(QMainWindow):
         brand.setSpacing(10)
         logo = QLabel()
         self.logo_lab = logo
-        logo.setPixmap(icon_pixmap(48, getattr(self, "theme", "dark")))
+        logo.setPixmap(icon_pixmap(48, getattr(self, "theme", "dark"), dy=-3))
         logo.setFixedSize(48, 48)
         logo.setStyleSheet("background:transparent;")
         brand.addWidget(logo)
@@ -882,7 +890,7 @@ class MainWindow(QMainWindow):
         self.sidebar.setFixedWidth(68 if compact else 264)
         if hasattr(self, "logo_lab"):
             sz = 40 if compact else 48
-            self.logo_lab.setPixmap(icon_pixmap(sz, getattr(self, "theme", "dark")))
+            self.logo_lab.setPixmap(icon_pixmap(sz, getattr(self, "theme", "dark"), dy=-3))
             self.logo_lab.setFixedSize(sz, sz)
         if hasattr(self, "brand_text"):
             self.brand_text.setVisible(not compact)
@@ -3272,7 +3280,7 @@ class MainWindow(QMainWindow):
                 "切换到深色皮肤" if self.theme == "light" else "切换到浅色皮肤"
             )
         if hasattr(self, "logo_lab"):
-            self.logo_lab.setPixmap(icon_pixmap(self.logo_lab.width() or 48, self.theme))
+            self.logo_lab.setPixmap(icon_pixmap(self.logo_lab.width() or 48, self.theme, dy=-3))
         self.setWindowIcon(app_icon(self.theme))
         if hasattr(self, "graph"):
             self.graph.set_theme(self.theme)
