@@ -29,7 +29,7 @@ import cfg as C
 import nodes
 import subs
 import winproxy
-from core import Api, ApiError, Core, daemon_installed as _daemon_ready
+from core import Api, ApiError, Core, daemon_installed as _daemon_ready, resolve_proxy_leaf
 
 IS_WIN = os.name == "nt"
 
@@ -485,7 +485,7 @@ class _ExitTask(QRunnable):
         node = ""
         try:
             data = (self.api.call("/proxies").get("proxies") or {})
-            node = str((data.get(self.group) or {}).get("now") or "")
+            node = resolve_proxy_leaf(data, self.group)
         except Exception:
             node = ""
         ip = place = err = ""
@@ -525,7 +525,39 @@ class _ExitTask(QRunnable):
         self.sig.done.emit(node, ip, place, err)
 
 
+class _CoreSignals(QObject):
+    done = Signal(str, bool, str)   # (操作, 是否成功, 错误)
+
+
+class _CoreTask(QRunnable):
+    """后台启停/重载内核，避免最长 30 s 的等待阻塞界面。"""
+
+    def __init__(self, op: str, core: Core, sig: _CoreSignals, reason: str = ""):
+        super().__init__()
+        self.op = op
+        self.core = core
+        self.sig = sig
+        self.reason = reason
+
+    def run(self):
+        try:
+            if self.op == "start":
+                self.core.start()
+            elif self.op == "stop":
+                self.core.stop(self.reason)
+            elif self.op == "reload":
+                self.core.reload()
+            else:
+                raise ValueError(f"未知内核操作：{self.op}")
+        except Exception as e:                                 # noqa: BLE001
+            self.sig.done.emit(self.op, False, str(e)[:600])
+        else:
+            self.sig.done.emit(self.op, True, "")
+
+
 class MainWindow(QMainWindow):
+    core_log_line = Signal(str)
+
     # 窗口最小阈值：再小顶栏（logo + 副标题 + 皮肤按钮 + 状态）和仪表盘四指标就会挤成一团
     MIN_W = 760
     MIN_H = 560
@@ -551,9 +583,17 @@ class MainWindow(QMainWindow):
         self._pool = QThreadPool(self)
         self._pool.setMaxThreadCount(8)
         self._log_lines = collections.deque(maxlen=3000)
+        # Core 的日志可能来自后台线程：统一走 Qt 信号，由主线程写日志框；
+        # 主线程调用时 AutoConnection 仍是直接调用，不引入额外延迟。
+        self.core_log_line.connect(self.log)
+        self.core.log = self.core_log_line.emit
         self._auto_upd_busy = False
         self._auto_upd_fail_at = 0.0      # 上次自动更新失败的时间，失败后退避
         self._toggle_at = 0.0             # 上次点启停的时间，防连点
+        self._core_busy = False
+        self._core_op = ""
+        self._core_sig = None
+        self._quit_requested = False
         self._delay_total = 0             # 本轮测速的节点总数
         self._manual_busy = False         # 手动导入/更新订阅是否在下载
         self._manual_url = ""
@@ -751,6 +791,18 @@ class MainWindow(QMainWindow):
         self.btn_restore.setObjectName("danger")
         self.btn_restore.clicked.connect(self._restore_system_proxy)
         row_sp.addWidget(self.btn_restore)
+        row_sp.addSpacing(10)
+        self.cb_sys_exit = QCheckBox("退出时还原系统代理")
+        self.cb_sys_exit.setToolTip(
+            "勾选：退出时按备份恢复接管前的系统代理设置（之前是别的代理也会恢复）。\n"
+            "取消：退出时只关闭指向本程序的系统代理，不恢复之前的代理。\n"
+            "两种做法都会在内核停止前摘掉指向本程序的代理，避免端口没人听导致断网。"
+        )
+        self.cb_sys_exit.setChecked(
+            str(self.cfg.get("system_proxy_on_exit") or "restore") == "restore"
+        )
+        self.cb_sys_exit.stateChanged.connect(self._save_sys_exit)
+        row_sp.addWidget(self.cb_sys_exit)
         row_sp.addStretch(1)
         ctl.layout_.addLayout(row_sp)
 
@@ -1116,6 +1168,9 @@ class MainWindow(QMainWindow):
 
     def _sync_dash_core(self):
         if not hasattr(self, "lab_d_core"):
+            return
+        if self._core_busy:
+            self.lab_d_core.setText(self._core_busy_text())
             return
         if not self.core.is_running():
             self.lab_d_core.setText("未运行")
@@ -2386,21 +2441,24 @@ class MainWindow(QMainWindow):
         if not self._tray:
             return
         running = self.core.is_running()
-        self.act_toggle.setText("停止内核" if running else "启动内核")
+        self.act_toggle.setText(self._core_toggle_text(running))
+        self.act_toggle.setEnabled(not self._core_busy)
 
         node = ""
         mode = ""
         if running:
             try:
-                data = (self._api.call("/proxies") or {}).get("proxies") or {}
-                node = str((data.get(str(self.cfg.get("proxy_group"))) or {}).get("now") or "")
+                proxies = (self._api.call("/proxies") or {}).get("proxies") or {}
+                node = resolve_proxy_leaf(
+                    proxies, str(self.cfg.get("proxy_group") or "节点选择")
+                )
             except Exception:
                 node = ""
             mode = self.core.get_mode() or ""
         self.act_info.setText(f"当前节点：{node or '—'}")
         for key, act in getattr(self, "_tray_mode_acts", {}).items():
             act.setChecked(key == mode)
-            act.setEnabled(running)
+            act.setEnabled(running and not self._core_busy)
 
         # 自启勾：状态从系统回读（计划任务 / Run 键两边都看），文案跟着真实模式走，
         # 不认 config.json —— 手工删过任务时配置会和实况对不上
@@ -2680,6 +2738,14 @@ class MainWindow(QMainWindow):
     _RESTART_ITEMS = {"policy": "出站策略", "port": "代理端口",
                       "controller_port": "控制端口", "tun": "TUN"}
 
+    def _save_sys_exit(self, *_):
+        on = bool(self.cb_sys_exit.isChecked())
+        self.cfg["system_proxy_on_exit"] = "restore" if on else "off"
+        C.save(self.cfg)
+        self.log(
+            "退出时系统代理：" + ("还原接管前的设置" if on else "关闭指向本程序的系统代理")
+        )
+
     def _save_form(self, *_):
         before = {k: self.cfg.get(k) for k in self._RESTART_ITEMS}
         want_tun = bool(self.cb_tun.isChecked())
@@ -2772,57 +2838,111 @@ class MainWindow(QMainWindow):
             )
 
     # ---------------- 动作 ----------------
+    def _core_busy_text(self) -> str:
+        return {
+            "start": "启动中…", "stop": "停止中…", "reload": "重载中…",
+        }.get(self._core_op, "处理中…")
+
+    def _core_toggle_text(self, running: bool) -> str:
+        if self._core_busy:
+            return self._core_busy_text()
+        return "停止内核" if running else "启动内核"
+
+    def _run_core_op(self, op: str, reason: str = "") -> bool:
+        if self._core_busy:
+            self.log("[提示] 内核操作还在收尾，稍等一下")
+            return False
+        self._core_busy = True
+        self._core_op = op
+        self._sync_state()
+        self._sync_dash_core()
+        sig = _CoreSignals(self)
+        sig.done.connect(self._on_core_done)
+        self._core_sig = sig
+        self._pool.start(_CoreTask(op, self.core, sig, reason))
+        return True
+
+    def _on_core_done(self, op: str, ok: bool, err: str):
+        self._core_busy = False
+        self._core_op = ""
+        self._core_sig = None
+        if op == "start":
+            if ok:
+                self._clear_reload_pending()      # 启动就是按新配置重新生成，不必再提示重载
+                self._exit_last = 0.0             # 清掉出口查询的节流，立刻查一次
+                self._ver_cache = ""              # 内核（重）启动后版本号重新读一次
+                self._run_start = time.time() if self.core.is_running() else 0.0
+                self._run_up = 0
+                self._run_down = 0
+            else:
+                self.log(f"[ERR] 启动失败: {err}")
+                if not self._quit_requested:
+                    QMessageBox.critical(self, "启动失败", err or "启动内核失败")
+            if not self._quit_requested:
+                self._refresh_exit(force=True)
+        elif op == "stop":
+            if ok:
+                self._run_start = 0.0
+            else:
+                self.log(f"[ERR] 停止内核失败: {err}")
+            if not self._quit_requested:
+                self._refresh_exit(force=True)
+        elif op == "reload":
+            if ok:
+                try:
+                    self.log(f"规则条数 {len(self.core.rules)}")
+                except Exception:                          # noqa: BLE001
+                    pass
+                self._clear_reload_pending()
+            else:
+                self.log(f"[ERR] 重载失败: {err}")
+        self._sync_state()
+        self._sync_dash_core()
+        if self._quit_requested:
+            QTimer.singleShot(0, self._quit)
+
     def _toggle_core(self):
         now = time.time()
-        if now - self._toggle_at < 1.5:    # 启动要等内核起来，界面会僵一下；挡住连点的第二下
+        if now - self._toggle_at < 1.5:    # 防连点；真正在跑的操作还有 _core_busy 挡着
             return
         self._toggle_at = now
+        if self._core_busy:
+            return
         if self.core.is_running():
-            self.core.stop("界面按钮「停止内核」")
-            self._run_start = 0.0
+            self._run_core_op("stop", "界面按钮「停止内核」")
         else:
             self._start_core()
-        self._sync_state()
 
     def _start_core(self):
-        try:
-            self.core.start()
-        except Exception as e:
-            self.log(f"[ERR] {e}")
-            QMessageBox.critical(self, "启动失败", str(e))
-        self._clear_reload_pending()      # 启动就是按新配置重新生成，不必再提示重载
-        # 内核刚起来，清掉出口查询的节流，立刻查一次
-        self._exit_last = 0.0
-        self._ver_cache = ""          # 内核（重）启动后版本号重新读一次
-        # 仪表盘的「本次累计」与运行时长从这一刻重新算
-        self._run_start = time.time() if self.core.is_running() else 0.0
-        self._run_up = 0
-        self._run_down = 0
-        self._sync_state()
-        self._refresh_exit(force=True)
+        if self._run_core_op("start"):
+            self.log("正在启动内核…")
 
     def _reload(self):
-        try:
-            self.core.reload()
-            self.log(f"规则条数 {len(self.core.rules)}")
-            self._clear_reload_pending()
-        except Exception as e:
-            self.log(f"[ERR] 重载失败: {e}")
+        if self._run_core_op("reload"):
+            self.log("正在应用新配置…")
 
     def _sync_state(self):
         running = self.core.is_running()
-        self.state_lab.setText("运行中" if running else "已停止")
+        busy = self._core_busy
+        self.state_lab.setText(self._core_busy_text() if busy else ("运行中" if running else "已停止"))
         self.dot.setObjectName("dot_on" if running else "dot_off")
         self.dot.setStyleSheet("")  # 让 objectName 样式生效
-        self.btn_toggle.setText("停止内核" if running else "启动内核")
+        toggle_text = self._core_toggle_text(running)
+        self.btn_toggle.setText(toggle_text)
         self.btn_toggle.setObjectName("danger" if running else "primary")
         self.btn_toggle.setStyleSheet("")  # 让 objectName 样式生效
+        self.btn_toggle.setEnabled(not busy)
         if hasattr(self, "btn_dash_toggle"):
-            self.btn_dash_toggle.setText("停止内核" if running else "启动内核")
+            self.btn_dash_toggle.setText(toggle_text)
             self.btn_dash_toggle.setObjectName("danger" if running else "primary")
             self.btn_dash_toggle.setStyleSheet("")  # 同上：换 objectName 后要重刷一次
+            self.btn_dash_toggle.setEnabled(not busy)
+        if hasattr(self, "btn_reload"):
+            self.btn_reload.setText("重载中…" if busy and self._core_op == "reload" else "重载规则")
+            self.btn_reload.setEnabled(not busy)
         if self._tray:
-            self.act_toggle.setText("停止内核" if running else "启动内核")
+            self.act_toggle.setText(toggle_text)
+            self.act_toggle.setEnabled(not busy)
         # /version 不必每秒查一次：状态切换或首次连上时读一次，之后走缓存
         if not running:
             self._ver_cache = ""
@@ -3200,6 +3320,12 @@ class MainWindow(QMainWindow):
                     t.stop()
             except Exception:                                # noqa: BLE001
                 pass
+        if self._core_busy:
+            # 启动/重载还在后台跑，先别和它抢 Core.proc / 端口；等完成信号回来再收尾
+            if not self._quit_requested:
+                self._quit_requested = True
+                self.log("内核操作还在收尾，完成后自动退出…")
+            return
         if self.cfg.get("system_proxy_on_exit") == "restore":
             try:
                 winproxy.restore(self.root)

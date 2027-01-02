@@ -50,6 +50,26 @@ def _is_info_proxy(name) -> bool:
     return bool(_INFO_NAME_RE.search(str(name or "")))
 
 
+def resolve_proxy_leaf(proxies: dict, name: str) -> str:
+    """把策略组名沿 `now` 链解析到最终节点。
+
+    mihomo 的 `/proxies` 里，Selector / URLTest 一类的组也有 `now`；直接显示
+    组名会出现“当前出口：自动选择”，用户看不出到底走了哪个节点。这里只看
+    `/proxies` 已返回的字典，不额外请求控制口；链断在未知节点或成环时停在
+    当前项，避免死循环。
+    """
+    cur = str(name or "").strip()
+    seen: set[str] = set()
+    while cur and cur not in seen and len(seen) < 32:
+        seen.add(cur)
+        entry = proxies.get(cur) or {}
+        nxt = str(entry.get("now") or "").strip() if isinstance(entry, dict) else ""
+        if not nxt or nxt == cur or nxt in seen:
+            break
+        cur = nxt
+    return cur
+
+
 def _strip_info_proxies(sub: dict, log=print) -> list[str]:
     """把套餐信息行从 proxies 与所有代理组成员里摘掉，返回被摘掉的名字。"""
     proxies = sub.get("proxies") or []
