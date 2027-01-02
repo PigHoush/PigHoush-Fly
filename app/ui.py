@@ -2617,7 +2617,7 @@ class MainWindow(QMainWindow):
     def _build_tray(self):
         if not QSystemTrayIcon.isSystemTrayAvailable():
             return
-        self._tray = QSystemTrayIcon(QIcon(icon_pixmap(64)), self)
+        self._tray = QSystemTrayIcon(app_icon(getattr(self, "theme", "dark")), self)
         self._tray.setToolTip("PigHoush Fly")
         menu = QMenu()
 
