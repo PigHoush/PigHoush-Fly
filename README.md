@@ -37,7 +37,7 @@
 | 强调色 | `#4E9BE8` |
 | 上行曲线 | `#4ade80` |
 
-左侧是 FlClash 式侧栏：品牌区（logo 40px + `PigHoush Fly` 主标题带强调色 + mihomo 副标题）、导航（仪表盘 / 概览 / 订阅 / 节点 / 连接 / 规则）和底部「本地代理」小卡。内容区顶部是页标题 + 副标题 + 状态胶囊（运行中／已停止 / 启动中… / 停止中… / 重载中…）+ 圆形主题按钮。窗口宽度小于 980px 时侧栏自动收成 68px 图标栏（图标带 tooltip，品牌文字和底部小卡收起）。logo 取自基座品牌资产，深色皮肤用白版，`app\assets\logo.png` 是居中补成正方形的透明版，`app.ico` 供窗口与任务栏用。
+左侧是 FlClash 式侧栏：品牌区（方形透明 logo 72px + `PigHoush Fly` 主标题带强调色 + mihomo 副标题）、导航（仪表盘 / 概览 / 订阅 / 节点 / 连接 / 规则）和底部「本地代理」小卡。内容区顶部是页标题 + 副标题 + 状态胶囊（运行中／已停止 / 启动中… / 停止中… / 重载中…）+ 圆形主题按钮。窗口宽度小于 980px 时侧栏自动收成 68px 图标栏（图标带 tooltip，logo 40px，品牌文字和底部小卡收起）。logo 取自基座 `brand-icons\fly` 的 1600×1600 透明母版：深色皮肤用白墨、浅色皮肤用黑墨，等比居中显示；侧栏槽位 72px 是为了让 Fly 本身 2.29:1 的宽扁墨迹有足够可见高度。窗口 / 任务栏 / 托盘用带圆角底的 App 图标：`app.ico`（深底白墨，也内嵌进 exe）与 `app-dark.ico`（浅底黑墨，浅色皮肤用），由 `tools\make_app_icons.py` 从同一母版生成九档 ICO，墨迹不裁剪、不拉伸。
 
 速率趋势曲线照基座 `monitor.js` 的画法：深底 `#1a1d23` + 三档淡网格 + 面积渐变（实到透）+ 2px 描边，滚动近 60 秒，右上角给当前 ↓/↑ 读数。**只画速率，不做 CPU/显存的系统监控**（用户明确不需要）。
 
@@ -180,7 +180,7 @@ PigHoush Fly\
   logs\core-YYYYMMDD.log 内核日志
   logs\app-YYYYMMDD.log  程序自身的未捕获异常（pythonw 没有 stderr，靠它留痕）
   app\                   cfg.py / core.py / winproxy.py / subs.py / nodes.py / appnames.py / updater.py / ui.py / main.pyw / launcher.cs
-  app\assets\            品牌 logo（logo.png 方形透明版 / logo-white.png / logo-dark.png / app.ico）
+  app\assets\            品牌 logo（logo.png 方形透明版 / logo-white.png / logo-dark.png）+ 系统图标 app.ico（深底白墨）/ app-dark.ico（浅底黑墨）
   build-exe.bat          改过 app\launcher.cs 或图标后跑一次，用系统自带 csc.exe 重编译 exe
   launch.vbs             兜底入口：wscript 执行，零控制台，不需要 .NET
   start.bat              脚本入口，优先转 exe、没有 exe 就转 launch.vbs（bat 本身仍会闪一下 cmd）

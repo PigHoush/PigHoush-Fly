@@ -202,7 +202,7 @@ def icon_pixmap(size: int = 64, theme: str = "dark", dy: int = 0) -> QPixmap:
 
 
 def app_icon(theme: str = "dark") -> QIcon:
-    """窗口 / 标题栏 / 任务栏 / 托盘：透明底图标。深色用 app.ico（白稿），浅色用 app-dark.ico（黑稿），16–48px 小尺寸档等比放大。"""
+    """窗口 / 标题栏 / 任务栏 / 托盘：圆角底 App 图标。深色用 app.ico（深底白墨），浅色用 app-dark.ico（浅底黑墨），九档 16–256。"""
     if theme == "light":
         for n in ("app-dark.ico", "logo-dark.png"):
             f = ASSETS / n
@@ -783,8 +783,10 @@ class MainWindow(QMainWindow):
         brand.setSpacing(10)
         logo = QLabel()
         self.logo_lab = logo
-        logo.setPixmap(icon_pixmap(48, getattr(self, "theme", "dark"), dy=-3))
-        logo.setFixedSize(48, 48)
+        # 新版图标是 1:1 方形画布，Fly 的墨迹本身是 2.29:1 的宽扁形；
+        # 48px 方框里可见高度只剩约 19px，侧栏里像一条细线，所以放大到 72px 方框（可见约 66×29px）。
+        logo.setPixmap(icon_pixmap(72, getattr(self, "theme", "dark"), dy=0))
+        logo.setFixedSize(72, 72)
         logo.setStyleSheet("background:transparent;")
         brand.addWidget(logo)
         self.brand_text = QWidget()
@@ -890,8 +892,8 @@ class MainWindow(QMainWindow):
         self._sidebar_compact = compact
         self.sidebar.setFixedWidth(68 if compact else 264)
         if hasattr(self, "logo_lab"):
-            sz = 40 if compact else 48
-            self.logo_lab.setPixmap(icon_pixmap(sz, getattr(self, "theme", "dark"), dy=-3))
+            sz = 40 if compact else 72
+            self.logo_lab.setPixmap(icon_pixmap(sz, getattr(self, "theme", "dark"), dy=0))
             self.logo_lab.setFixedSize(sz, sz)
         if hasattr(self, "brand_text"):
             self.brand_text.setVisible(not compact)
@@ -3281,7 +3283,7 @@ class MainWindow(QMainWindow):
                 "切换到深色皮肤" if self.theme == "light" else "切换到浅色皮肤"
             )
         if hasattr(self, "logo_lab"):
-            self.logo_lab.setPixmap(icon_pixmap(self.logo_lab.width() or 48, self.theme, dy=-3))
+            self.logo_lab.setPixmap(icon_pixmap(self.logo_lab.width() or 72, self.theme, dy=0))
         self.setWindowIcon(app_icon(self.theme))
         if hasattr(self, "graph"):
             self.graph.set_theme(self.theme)
