@@ -765,7 +765,7 @@ class MainWindow(QMainWindow):
         side = QFrame()
         side.setObjectName("sidebar")
         self.sidebar = side
-        side.setFixedWidth(220)
+        side.setFixedWidth(264)
         outer = QVBoxLayout(side)
         outer.setContentsMargins(14, 18, 14, 16)
         outer.setSpacing(8)
@@ -774,8 +774,8 @@ class MainWindow(QMainWindow):
         brand.setSpacing(10)
         logo = QLabel()
         self.logo_lab = logo
-        logo.setPixmap(icon_pixmap(40, getattr(self, "theme", "dark")))
-        logo.setFixedSize(40, 40)
+        logo.setPixmap(icon_pixmap(48, getattr(self, "theme", "dark")))
+        logo.setFixedSize(48, 48)
         logo.setStyleSheet("background:transparent;")
         brand.addWidget(logo)
         self.brand_text = QWidget()
@@ -879,7 +879,11 @@ class MainWindow(QMainWindow):
         if compact == getattr(self, "_sidebar_compact", None):
             return
         self._sidebar_compact = compact
-        self.sidebar.setFixedWidth(68 if compact else 220)
+        self.sidebar.setFixedWidth(68 if compact else 264)
+        if hasattr(self, "logo_lab"):
+            sz = 40 if compact else 48
+            self.logo_lab.setPixmap(icon_pixmap(sz, getattr(self, "theme", "dark")))
+            self.logo_lab.setFixedSize(sz, sz)
         if hasattr(self, "brand_text"):
             self.brand_text.setVisible(not compact)
         if hasattr(self, "nav_section"):
@@ -3268,7 +3272,7 @@ class MainWindow(QMainWindow):
                 "切换到深色皮肤" if self.theme == "light" else "切换到浅色皮肤"
             )
         if hasattr(self, "logo_lab"):
-            self.logo_lab.setPixmap(icon_pixmap(40, self.theme))
+            self.logo_lab.setPixmap(icon_pixmap(self.logo_lab.width() or 48, self.theme))
         self.setWindowIcon(app_icon(self.theme))
         if hasattr(self, "graph"):
             self.graph.set_theme(self.theme)
