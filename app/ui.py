@@ -202,13 +202,14 @@ def icon_pixmap(size: int = 64, theme: str = "dark", dy: int = 0) -> QPixmap:
 
 
 def app_icon(theme: str = "dark") -> QIcon:
-    """窗口 / 标题栏 / 任务栏 / 托盘：透明底 1:1 方形居中图标。浅色皮肤用黑稿（logo-dark.png），深色用 app.ico（白稿九档）。"""
+    """窗口 / 标题栏 / 任务栏 / 托盘：透明底图标。深色用 app.ico（白稿），浅色用 app-dark.ico（黑稿），16–48px 小尺寸档等比放大。"""
     if theme == "light":
-        f = ASSETS / "logo-dark.png"
-        if f.exists():
-            ic = QIcon(str(f))
-            if not ic.isNull():
-                return ic
+        for n in ("app-dark.ico", "logo-dark.png"):
+            f = ASSETS / n
+            if f.exists():
+                ic = QIcon(str(f))
+                if not ic.isNull():
+                    return ic
     ico = ASSETS / "app.ico"
     if ico.exists():
         ic = QIcon(str(ico))
