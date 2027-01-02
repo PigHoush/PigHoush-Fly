@@ -3,7 +3,7 @@ import json
 import os
 import pathlib
 
-VERSION = "0.9.12"  # 与 更新日志.md 顶部一致
+VERSION = "0.11.0"  # 与 更新日志.md 顶部一致
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CONFIG_PATH = ROOT / "config.json"
@@ -46,6 +46,10 @@ DEFAULTS = {
     "check_update_on_start": True,   # 启动后后台查一次 GitHub 最新 Release（只在界面提示，不自动安装）
     "test_url": "http://www.gstatic.com/generate_204",   # 节点测速地址，机场对默认地址不通时可换
     "log_level": "info",      # 内核日志级别：info / debug / warning / error
+    # —— 新交互（v0.10 阶段 1+2）——
+    "favorite_nodes": [],     # 收藏的节点名（节点页 ★ / 出口快切顶部）
+    "recent_nodes": [],       # 最近用过的节点名（出口快切「最近使用」，最多 8 个）
+    "sidebar_collapsed": False,   # 侧栏手动收起（Ctrl+B）；宽 < 1040 时自动收起，与它无关
     # —— 进程内分流（0.7.0）——
     # 开：白名单进程访问下面这些国内域名走直连，其余目的地照常走代理。
     # 关：回到老行为（白名单进程所有流量都走代理）。
@@ -143,6 +147,7 @@ _TYPES = {
     "check_update_on_start": bool,
     "test_url": str,
     "log_level": str,
+    "sidebar_collapsed": bool,
     "split_domestic": bool,
     "foreign_passthrough": bool,
     "udp_direct": bool,
@@ -198,6 +203,11 @@ def load() -> dict:
         data["foreign_domains"] = list(DEFAULT_FOREIGN_DOMAINS)
     if not data.get("reject_exceptions"):
         data["reject_exceptions"] = list(DEFAULT_REJECT_EXCEPTIONS)
+    for _list_key in ("favorite_nodes", "recent_nodes"):
+        _v = data.get(_list_key)
+        if not isinstance(_v, list):
+            _v = []
+        data[_list_key] = [str(x) for x in _v if isinstance(x, str)][:64]
     return data
 
 
